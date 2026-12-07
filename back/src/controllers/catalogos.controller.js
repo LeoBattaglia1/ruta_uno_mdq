@@ -1,0 +1,142 @@
+import pool from "../config/db.js";
+
+export const listarUbicaciones = async (_req, res) => {
+  const [rows] = await pool.query(
+    "SELECT * FROM ubicaciones WHERE activo = 1 ORDER BY nombre",
+  );
+  res.json(rows);
+};
+
+export const crearUbicacion = async (req, res) => {
+  const { nombre, direccion, localidad, latitud, longitud } = req.body;
+  const [result] = await pool.query(
+    "INSERT INTO ubicaciones (nombre, direccion, localidad, latitud, longitud) VALUES (?, ?, ?, ?, ?)",
+    [
+      nombre,
+      direccion || null,
+      localidad || null,
+      latitud || null,
+      longitud || null,
+    ],
+  );
+  res.status(201).json({ id: result.insertId, nombre });
+};
+
+export const listarClientes = async (_req, res) => {
+  const [rows] = await pool.query(
+    "SELECT * FROM clientes WHERE activo = 1 ORDER BY nombre",
+  );
+  res.json(rows);
+};
+
+export const crearCliente = async (req, res) => {
+  const { nombre, razon_social, cuit, telefono, mail } = req.body;
+  const [result] = await pool.query(
+    "INSERT INTO clientes (nombre, razon_social, cuit, telefono, mail) VALUES (?, ?, ?, ?, ?)",
+    [nombre, razon_social, cuit, telefono || null, mail || null],
+  );
+  res.status(201).json({ id: result.insertId, nombre });
+};
+
+export const listarEstacionesCliente = async (_req, res) => {
+  const [rows] = await pool.query(
+    "SELECT * FROM estaciones_cliente WHERE activo = 1",
+  );
+  res.json(rows);
+};
+
+export const crearEstacionCliente = async (req, res) => {
+  const { cliente_id, ubicacion_id, nombre_estacion, cuit_estacion } = req.body;
+  const [result] = await pool.query(
+    "INSERT INTO estaciones_cliente (cliente_id, ubicacion_id, nombre_estacion, cuit_estacion) VALUES (?, ?, ?, ?)",
+    [cliente_id, ubicacion_id, nombre_estacion || null, cuit_estacion || null],
+  );
+  res.status(201).json({ id: result.insertId });
+};
+
+export const listarProveedores = async (_req, res) => {
+  const [rows] = await pool.query(
+    "SELECT * FROM proveedores WHERE activo = 1 ORDER BY nombre",
+  );
+  res.json(rows);
+};
+
+export const crearProveedor = async (req, res) => {
+  const { nombre, razon_social, cuit, rubro, telefono, mail } = req.body;
+  const [result] = await pool.query(
+    "INSERT INTO proveedores (nombre, razon_social, cuit, rubro, telefono, mail) VALUES (?, ?, ?, ?, ?, ?)",
+    [
+      nombre,
+      razon_social || null,
+      cuit || null,
+      rubro || "OTRO",
+      telefono || null,
+      mail || null,
+    ],
+  );
+  res.status(201).json({ id: result.insertId, nombre });
+};
+
+export const actualizarUbicacion = async (req, res) => {
+  const { id } = req.params;
+  const { nombre, direccion, localidad, latitud, longitud } = req.body;
+
+  const [result] = await pool.query(
+    `UPDATE ubicaciones
+     SET nombre = ?, direccion = ?, localidad = ?, latitud = ?, longitud = ?
+     WHERE id = ?`,
+    [
+      nombre,
+      direccion || null,
+      localidad || null,
+      latitud !== "" && latitud != null ? latitud : null,
+      longitud !== "" && longitud != null ? longitud : null,
+      id,
+    ],
+  );
+
+  if (result.affectedRows === 0) {
+    return res.status(404).json({ error: "Ubicación no encontrada" });
+  }
+
+  const [[actualizada]] = await pool.query(
+    "SELECT * FROM ubicaciones WHERE id = ?",
+    [id],
+  );
+  res.json(actualizada);
+};
+
+export const cambiarEstadoUbicacion = async (req, res) => {
+  const { id } = req.params;
+  const { activo } = req.body;
+  const valorActivo = activo ? 1 : 0;
+
+  const [result] = await pool.query(
+    "UPDATE ubicaciones SET activo = ? WHERE id = ?",
+    [valorActivo, id],
+  );
+
+  if (result.affectedRows === 0) {
+    return res.status(404).json({ error: "Ubicación no encontrada" });
+  }
+
+  res.json({ id: Number(id), activo: valorActivo });
+};
+
+export const eliminarUbicacion = async (req, res) => {
+  const { id } = req.params;
+
+  await pool.query(
+    "UPDATE estaciones_cliente SET ubicacion_id = NULL WHERE ubicacion_id = ?",
+    [id],
+  );
+
+  const [result] = await pool.query("DELETE FROM ubicaciones WHERE id = ?", [
+    id,
+  ]);
+  if (result.affectedRows === 0) {
+    return res.status(404).json({ error: "Ubicación no encontrada" });
+  }
+
+  res.json({ ok: true, id: Number(id) });
+};

@@ -5,26 +5,27 @@ import { apiRequest } from "../api/client";
 export default function ConfirmarEliminarModal({
   open,
   onClose,
-  ubicacion,
+  endpoint,
+  itemId,
+  itemLabel = "este registro",
+  titulo = "Confirmar eliminación",
   onDeleted,
 }) {
   const [eliminando, setEliminando] = useState(false);
   const [error, setError] = useState("");
 
-  if (!open || !ubicacion) return null;
+  if (!open || !endpoint || !itemId) return null;
 
   const handleConfirmar = async () => {
     setError("");
     setEliminando(true);
 
     try {
-      await apiRequest(`/catalogos/ubicaciones/${ubicacion.id}`, {
-        method: "DELETE",
-      });
-      onDeleted?.(ubicacion.id);
+      await apiRequest(endpoint, { method: "DELETE" });
+      onDeleted?.(itemId);
       onClose();
     } catch (err) {
-      setError(err.message || "No se pudo eliminar la ubicación.");
+      setError(err.message || "No se pudo eliminar el registro.");
     } finally {
       setEliminando(false);
     }
@@ -38,9 +39,7 @@ export default function ConfirmarEliminarModal({
             <div className="w-9 h-9 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center">
               <AlertTriangle className="w-5 h-5" />
             </div>
-            <h2 className="text-base font-bold text-slate-800">
-              Eliminar ubicación
-            </h2>
+            <h2 className="text-base font-bold text-slate-800">{titulo}</h2>
           </div>
 
           <button
@@ -55,7 +54,7 @@ export default function ConfirmarEliminarModal({
         <div className="p-5 space-y-4">
           <p className="text-sm text-slate-600">
             ¿Estás seguro de que querés eliminar por completo{" "}
-            <strong className="text-slate-800">{ubicacion.nombre}</strong>?
+            <strong className="text-slate-800">{itemLabel}</strong>?
           </p>
 
           {error && (

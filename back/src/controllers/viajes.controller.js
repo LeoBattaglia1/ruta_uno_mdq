@@ -1,107 +1,567 @@
 import pool from "../config/db.js";
 
-export const listarViajes = async (_req, res) => {
-  const [rows] = await pool.query(
-    "SELECT * FROM viajes ORDER BY fecha_inicio_viaje DESC, id DESC",
+const ESTADOS_VALIDOS = new Set(["PROGRAMADO", "EN_PROCESO", "FINALIZADO"]);
+const TIPOS_PARADA_VALIDOS = new Set([
+  "SALIDA",
+  "CARGA",
+  "DESCARGA",
+  "REGRESO",
+]);
+
+function calcularDistanciaKm(lat1, lon1, lat2, lon2) {
+  const n1 = Number(lat1);
+  const o1 = Number(lon1);
+  const n2 = Number(lat2);
+  const o2 = Number(lon2);
+  if ([n1, o1, n2, o2].some((v) => Number.isNaN(v))) return 0;
+
+  const R = 6371;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(n2 - n1);
+  const dLon = toRad(o2 - o1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(n1)) * Math.cos(toRad(n2)) * Math.sin(dLon / 2) ** 2;
+  return Number(
+    (2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(2),
   );
-  res.json(rows);
+}
+
+async function adjuntarDetallesViajes(viajesRows) {
+  if (!Array.isArray(viajesRows) || viajesRows.length === 0) return [];
+
+  const ids = viajesRows.map((v) => v.id);
+  const placeholders = ids.map(() => "?").join(",");
+
+  const [recorridos] = await pool.query(
+    `
+    SELECT
+      vr.*,
+      u.nombre AS ubicacion_nombre,
+      u.direccion AS ubicacion_direccion,
+      u.localidad AS ubicacion_localidad,
+      u.latitud,
+      u.longitud,
+      c.nombre AS cliente_nombre
+    FROM viaje_recorrido vr
+    LEFT JOIN ubicaciones u ON u.id = vr.ubicacion_id
+    LEFT JOIN clientes c ON c.id = vr.cliente_id
+    WHERE vr.viaje_id IN (${placeholders})
+    ORDER BY vr.viaje_id ASC, vr.orden ASC, vr.id ASC
+    `,
+    ids,
+  );
+
+  const [cargas] = await pool.query(
+    `
+    SELECT *
+    FROM viaje_cargas
+    WHERE viaje_id IN (${placeholders})
+    ORDER BY id ASC
+    `,
+    ids,
+  );
+
+  const [prefacturasLink] = await pool.query(
+    `
+    SELECT pv.*, p.numero_factura_arca, p.estado AS prefactura_estado
+    FROM prefactura_viajes pv
+    LEFT JOIN prefacturas p ON p.id = pv.prefactura_id
+    WHERE pv.viaje_id IN (${placeholders})
+    `,
+    ids,
+  );
+
+  const recorridoPorViaje = new Map();
+  for (const r of recorridos) {
+    if (!recorridoPorViaje.has(r.viaje_id))
+      recorridoPorViaje.set(r.viaje_id, []);
+    recorridoPorViaje.get(r.viaje_id).push(r);
+  }
+
+  const cargasPorViaje = new Map();
+  for (const cg of cargas) {
+    if (!cargasPorViaje.has(cg.viaje_id)) cargasPorViaje.set(cg.viaje_id, []);
+    cargasPorViaje.get(cg.viaje_id).push(cg);
+  }
+
+  const prefacturasPorViaje = new Map();
+  for (const pf of prefacturasLink) {
+    if (!prefacturasPorViaje.has(pf.viaje_id)) {
+      prefacturasPorViaje.set(pf.viaje_id, []);
+    }
+    prefacturasPorViaje.get(pf.viaje_id).push(pf);
+  }
+
+  return viajesRows.map((v) => ({
+    ...v,
+    recorrido: recorridoPorViaje.get(v.id) || [],
+    cargas: cargasPorViaje.get(v.id) || [],
+    prefacturas: prefacturasPorViaje.get(v.id) || [],
+  }));
+}
+
+async function calcularKmTotalesDesdeTramos(conn, tramos = []) {
+  if (!Array.isArray(tramos) || tramos.length < 2) return 0;
+
+  let sumaTramosExplicitos = 0;
+  let tieneTramosExplicitos = false;
+  for (let i = 1; i < tramos.length; i++) {
+    if (tramos[i].km_tramo != null && tramos[i].km_tramo !== "") {
+      sumaTramosExplicitos += Number(tramos[i].km_tramo) || 0;
+      tieneTramosExplicitos = true;
+    }
+  }
+  if (tieneTramosExplicitos) {
+    return Number(sumaTramosExplicitos.toFixed(2));
+  }
+
+  const ubIds = [
+    ...new Set(tramos.map((t) => Number(t.ubicacion_id)).filter(Boolean)),
+  ];
+  if (ubIds.length < 2) return 0;
+
+  const ph = ubIds.map(() => "?").join(",");
+  const [ubs] = await conn.query(
+    `SELECT id, latitud, longitud FROM ubicaciones WHERE id IN (${ph})`,
+    ubIds,
+  );
+  const mapaUb = new Map(ubs.map((u) => [Number(u.id), u]));
+
+  let total = 0;
+  for (let i = 1; i < tramos.length; i++) {
+    const uPrev = mapaUb.get(Number(tramos[i - 1].ubicacion_id));
+    const uCurr = mapaUb.get(Number(tramos[i].ubicacion_id));
+    if (uPrev && uCurr) {
+      total += calcularDistanciaKm(
+        uPrev.latitud,
+        uPrev.longitud,
+        uCurr.latitud,
+        uCurr.longitud,
+      );
+    }
+  }
+  return Number(total.toFixed(2));
+}
+
+async function guardarTramosYCargas(conn, viajeId, tramos = [], cargas = []) {
+  await conn.query("DELETE FROM viaje_cargas WHERE viaje_id = ?", [viajeId]);
+  await conn.query("DELETE FROM viaje_recorrido WHERE viaje_id = ?", [viajeId]);
+
+  const recorridoIdsPorIndice = [];
+
+  for (let i = 0; i < tramos.length; i++) {
+    const t = tramos[i];
+    if (!t.ubicacion_id) continue;
+
+    const orden = t.orden != null ? Number(t.orden) : i + 1;
+    const tipoParada = TIPOS_PARADA_VALIDOS.has(
+      String(t.tipo_parada || "").toUpperCase(),
+    )
+      ? String(t.tipo_parada).toUpperCase()
+      : "DESCARGA";
+
+    const [resRec] = await conn.query(
+      `
+      INSERT INTO viaje_recorrido (
+        viaje_id,
+        ubicacion_id,
+        cliente_id,
+        orden,
+        tipo_parada,
+        numero_remito,
+        observaciones
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `,
+      [
+        viajeId,
+        Number(t.ubicacion_id),
+        t.cliente_id ? Number(t.cliente_id) : null,
+        orden,
+        tipoParada,
+        t.numero_remito?.trim() || null,
+        t.observaciones?.trim() || null,
+      ],
+    );
+    recorridoIdsPorIndice[i] = resRec.insertId;
+  }
+
+  for (const cg of cargas) {
+    if (!cg.producto?.trim()) continue;
+    const litrosNum = Number(cg.litros);
+    if (Number.isNaN(litrosNum) || litrosNum <= 0) continue;
+
+    let recorridoId = cg.viaje_recorrido_id
+      ? Number(cg.viaje_recorrido_id)
+      : null;
+
+    if (
+      !recorridoId &&
+      cg.tramo_index != null &&
+      recorridoIdsPorIndice[Number(cg.tramo_index)]
+    ) {
+      recorridoId = recorridoIdsPorIndice[Number(cg.tramo_index)];
+    }
+
+    await conn.query(
+      `
+      INSERT INTO viaje_cargas (
+        viaje_id,
+        viaje_recorrido_id,
+        producto,
+        litros,
+        compartimento
+      ) VALUES (?, ?, ?, ?, ?)
+      `,
+      [
+        viajeId,
+        recorridoId,
+        cg.producto.trim(),
+        litrosNum,
+        cg.compartimento !== "" && cg.compartimento != null
+          ? Number(cg.compartimento)
+          : null,
+      ],
+    );
+  }
+}
+
+export const listarViajes = async (req, res) => {
+  try {
+    const { estado, cliente_id, camion_id, chofer_id } = req.query;
+    const condiciones = [];
+    const params = [];
+
+    if (estado && ESTADOS_VALIDOS.has(String(estado).toUpperCase())) {
+      condiciones.push("v.estado = ?");
+      params.push(String(estado).toUpperCase());
+    }
+    if (cliente_id) {
+      condiciones.push("v.cliente_id = ?");
+      params.push(Number(cliente_id));
+    }
+    if (camion_id) {
+      condiciones.push("v.camion_id = ?");
+      params.push(Number(camion_id));
+    }
+    if (chofer_id) {
+      condiciones.push("v.chofer_id = ?");
+      params.push(Number(chofer_id));
+    }
+
+    const whereSql =
+      condiciones.length > 0 ? `WHERE ${condiciones.join(" AND ")}` : "";
+
+    const [rows] = await pool.query(
+      `
+      SELECT
+        v.*,
+        c.nombre AS cliente_nombre,
+        c.razon_social AS cliente_razon_social,
+        cm.patente AS camion_patente,
+        cm.marca_modelo AS camion_modelo,
+        ch.nombre AS chofer_nombre,
+        ch.apellido AS chofer_apellido
+      FROM viajes v
+      LEFT JOIN clientes c ON c.id = v.cliente_id
+      LEFT JOIN camiones cm ON cm.id = v.camion_id
+      LEFT JOIN choferes ch ON ch.id = v.chofer_id
+      ${whereSql}
+      ORDER BY v.fecha_inicio_viaje DESC, v.id DESC
+      `,
+      params,
+    );
+
+    const completos = await adjuntarDetallesViajes(rows);
+    res.json(completos);
+  } catch (err) {
+    res.status(500).json({ error: err.message || "Error al listar viajes" });
+  }
 };
 
-export const obtenerViajeDetalle = async (req, res) => {
-  const { id } = req.params;
-  const [[viaje]] = await pool.query("SELECT * FROM viajes WHERE id = ?", [id]);
-  if (!viaje) return res.status(404).json({ error: "Viaje no encontrado" });
+export const obtenerViaje = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [[viaje]] = await pool.query(
+      `
+      SELECT
+        v.*,
+        c.nombre AS cliente_nombre,
+        c.razon_social AS cliente_razon_social,
+        cm.patente AS camion_patente,
+        cm.marca_modelo AS camion_modelo,
+        ch.nombre AS chofer_nombre,
+        ch.apellido AS chofer_apellido
+      FROM viajes v
+      LEFT JOIN clientes c ON c.id = v.cliente_id
+      LEFT JOIN camiones cm ON cm.id = v.camion_id
+      LEFT JOIN choferes ch ON ch.id = v.chofer_id
+      WHERE v.id = ?
+      `,
+      [id],
+    );
 
-  const [recorrido] = await pool.query(
-    "SELECT * FROM viaje_recorrido WHERE viaje_id = ? ORDER BY orden ASC, id ASC",
-    [id],
-  );
-  const [cargas] = await pool.query(
-    "SELECT * FROM viaje_cargas WHERE viaje_id = ?",
-    [id],
-  );
+    if (!viaje) {
+      return res.status(404).json({ error: "Viaje no encontrado" });
+    }
 
-  res.json({ ...viaje, recorrido, cargas });
+    const [completo] = await adjuntarDetallesViajes([viaje]);
+    res.json(completo);
+  } catch (err) {
+    res.status(500).json({ error: err.message || "Error al obtener viaje" });
+  }
 };
 
 export const crearViaje = async (req, res) => {
-  const {
-    fecha_inicio_viaje,
-    fecha_fin_viaje,
-    cliente_id,
-    camion_id,
-    chofer_id,
-    numero_orden,
-    cuenta,
-    cot,
-    kilometros_totales,
-    estado,
-    observaciones,
-  } = req.body;
-  const [result] = await pool.query(
-    `INSERT INTO viajes
-     (fecha_inicio_viaje, fecha_fin_viaje, cliente_id, camion_id, chofer_id, numero_orden, cuenta, cot, kilometros_totales, estado, observaciones)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
+  const conn = await pool.getConnection();
+  try {
+    const {
       fecha_inicio_viaje,
-      fecha_fin_viaje || null,
-      cliente_id || null,
+      fecha_fin_viaje,
+      cliente_id,
       camion_id,
       chofer_id,
-      numero_orden || null,
-      cuenta || null,
-      cot || null,
-      kilometros_totales || 0,
-      estado || "PROGRAMADO",
-      observaciones || null,
-    ],
-  );
-  res.status(201).json({ id: result.insertId });
+      numero_orden,
+      cuenta,
+      cot,
+      kilometros_totales,
+      estado,
+      observaciones,
+      recorrido = [],
+      cargas = [],
+    } = req.body;
+
+    if (!fecha_inicio_viaje || !camion_id || !chofer_id) {
+      return res.status(400).json({
+        error: "Fecha de inicio, camión y chofer son obligatorios",
+      });
+    }
+
+    const estadoFinal = ESTADOS_VALIDOS.has(String(estado || "").toUpperCase())
+      ? String(estado).toUpperCase()
+      : "PROGRAMADO";
+
+    await conn.beginTransaction();
+
+    const kmCalculados =
+      kilometros_totales !== "" && kilometros_totales != null
+        ? Number(kilometros_totales) || 0
+        : await calcularKmTotalesDesdeTramos(conn, recorrido);
+
+    const [result] = await conn.query(
+      `
+      INSERT INTO viajes (
+        fecha_inicio_viaje,
+        fecha_fin_viaje,
+        cliente_id,
+        camion_id,
+        chofer_id,
+        numero_orden,
+        cuenta,
+        cot,
+        kilometros_totales,
+        estado,
+        observaciones
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      [
+        fecha_inicio_viaje,
+        fecha_fin_viaje || null,
+        cliente_id ? Number(cliente_id) : null,
+        Number(camion_id),
+        Number(chofer_id),
+        numero_orden?.trim() || null,
+        cuenta?.trim() || null,
+        cot?.trim() || null,
+        kmCalculados,
+        estadoFinal,
+        observaciones?.trim() || null,
+      ],
+    );
+
+    const viajeId = result.insertId;
+    await guardarTramosYCargas(conn, viajeId, recorrido, cargas);
+
+    await conn.commit();
+
+    const [[creado]] = await conn.query("SELECT * FROM viajes WHERE id = ?", [
+      viajeId,
+    ]);
+    const [completo] = await adjuntarDetallesViajes([creado]);
+    res.status(201).json(completo);
+  } catch (err) {
+    await conn.rollback();
+    res.status(500).json({ error: err.message || "Error al crear viaje" });
+  } finally {
+    conn.release();
+  }
 };
 
-export const actualizarEstadoViaje = async (req, res) => {
-  const { id } = req.params;
-  const { estado, fecha_fin_viaje } = req.body;
-  await pool.query(
-    "UPDATE viajes SET estado = ?, fecha_fin_viaje = COALESCE(?, fecha_fin_viaje) WHERE id = ?",
-    [estado, fecha_fin_viaje || null, id],
-  );
-  res.json({ ok: true });
+export const actualizarViaje = async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    const { id } = req.params;
+    const [[existente]] = await conn.query(
+      "SELECT * FROM viajes WHERE id = ?",
+      [id],
+    );
+    if (!existente) {
+      return res.status(404).json({ error: "Viaje no encontrado" });
+    }
+
+    const {
+      fecha_inicio_viaje,
+      fecha_fin_viaje,
+      cliente_id,
+      camion_id,
+      chofer_id,
+      numero_orden,
+      cuenta,
+      cot,
+      kilometros_totales,
+      estado,
+      observaciones,
+      recorrido,
+      cargas,
+    } = req.body;
+
+    const estadoFinal = ESTADOS_VALIDOS.has(String(estado || "").toUpperCase())
+      ? String(estado).toUpperCase()
+      : existente.estado;
+
+    await conn.beginTransaction();
+
+    const kmFinal =
+      kilometros_totales !== "" && kilometros_totales != null
+        ? Number(kilometros_totales) || 0
+        : Array.isArray(recorrido)
+          ? await calcularKmTotalesDesdeTramos(conn, recorrido)
+          : Number(existente.kilometros_totales || 0);
+
+    await conn.query(
+      `
+      UPDATE viajes
+      SET
+        fecha_inicio_viaje = ?,
+        fecha_fin_viaje = ?,
+        cliente_id = ?,
+        camion_id = ?,
+        chofer_id = ?,
+        numero_orden = ?,
+        cuenta = ?,
+        cot = ?,
+        kilometros_totales = ?,
+        estado = ?,
+        observaciones = ?
+      WHERE id = ?
+      `,
+      [
+        fecha_inicio_viaje || existente.fecha_inicio_viaje,
+        fecha_fin_viaje !== undefined
+          ? fecha_fin_viaje || null
+          : existente.fecha_fin_viaje,
+        cliente_id !== undefined
+          ? cliente_id
+            ? Number(cliente_id)
+            : null
+          : existente.cliente_id,
+        camion_id ? Number(camion_id) : existente.camion_id,
+        chofer_id ? Number(chofer_id) : existente.chofer_id,
+        numero_orden !== undefined
+          ? numero_orden?.trim() || null
+          : existente.numero_orden,
+        cuenta !== undefined ? cuenta?.trim() || null : existente.cuenta,
+        cot !== undefined ? cot?.trim() || null : existente.cot,
+        kmFinal,
+        estadoFinal,
+        observaciones !== undefined
+          ? observaciones?.trim() || null
+          : existente.observaciones,
+        id,
+      ],
+    );
+
+    if (Array.isArray(recorrido)) {
+      await guardarTramosYCargas(
+        conn,
+        id,
+        recorrido,
+        Array.isArray(cargas) ? cargas : [],
+      );
+    }
+
+    await conn.commit();
+
+    const [[actualizado]] = await conn.query(
+      "SELECT * FROM viajes WHERE id = ?",
+      [id],
+    );
+    const [completo] = await adjuntarDetallesViajes([actualizado]);
+    res.json(completo);
+  } catch (err) {
+    await conn.rollback();
+    res.status(500).json({ error: err.message || "Error al actualizar viaje" });
+  } finally {
+    conn.release();
+  }
 };
 
-export const agregarParadaViaje = async (req, res) => {
-  const { id } = req.params;
-  const {
-    ubicacion_id,
-    cliente_id,
-    orden,
-    tipo_parada,
-    numero_remito,
-    observaciones,
-  } = req.body;
-  const [result] = await pool.query(
-    `INSERT INTO viaje_recorrido
-     (viaje_id, ubicacion_id, cliente_id, orden, tipo_parada, numero_remito, observaciones)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [
+export const cambiarEstadoViaje = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const estadoNuevo = String(req.body?.estado || "").toUpperCase();
+
+    if (!ESTADOS_VALIDOS.has(estadoNuevo)) {
+      return res.status(400).json({
+        error: "Estado inválido. Use PROGRAMADO, EN_PROCESO o FINALIZADO",
+      });
+    }
+
+    const fechaFinSql =
+      estadoNuevo === "FINALIZADO"
+        ? ", fecha_fin_viaje = COALESCE(fecha_fin_viaje, CURDATE())"
+        : "";
+
+    const [result] = await pool.query(
+      `UPDATE viajes SET estado = ?${fechaFinSql} WHERE id = ?`,
+      [estadoNuevo, id],
+    );
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: "Viaje no encontrado" });
+    }
+
+    const [[viaje]] = await pool.query("SELECT * FROM viajes WHERE id = ?", [
       id,
-      ubicacion_id,
-      cliente_id || null,
-      orden || 1,
-      tipo_parada || "DESCARGA",
-      numero_remito || null,
-      observaciones || null,
-    ],
-  );
-  res.status(201).json({ id: result.insertId });
+    ]);
+    res.json(viaje);
+  } catch (err) {
+    res.status(500).json({ error: err.message || "Error al cambiar estado" });
+  }
 };
 
-export const agregarCargaViaje = async (req, res) => {
-  const { id } = req.params;
-  const { viaje_recorrido_id, producto, litros, compartimento } = req.body;
-  const [result] = await pool.query(
-    "INSERT INTO viaje_cargas (viaje_id, viaje_recorrido_id, producto, litros, compartimento) VALUES (?, ?, ?, ?, ?)",
-    [id, viaje_recorrido_id || null, producto, litros, compartimento || null],
-  );
-  res.status(201).json({ id: result.insertId });
+export const eliminarViaje = async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    const { id } = req.params;
+    await conn.beginTransaction();
+
+    await conn.query("DELETE FROM prefactura_viajes WHERE viaje_id = ?", [id]);
+    await conn.query("DELETE FROM viaje_cargas WHERE viaje_id = ?", [id]);
+    await conn.query("DELETE FROM viaje_recorrido WHERE viaje_id = ?", [id]);
+
+    const [result] = await conn.query("DELETE FROM viajes WHERE id = ?", [id]);
+    if (result.affectedRows === 0) {
+      await conn.rollback();
+      return res.status(404).json({ error: "Viaje no encontrado" });
+    }
+
+    await conn.commit();
+    res.json({ ok: true, id: Number(id) });
+  } catch (err) {
+    await conn.rollback();
+    res.status(500).json({ error: err.message || "Error al eliminar viaje" });
+  } finally {
+    conn.release();
+  }
 };

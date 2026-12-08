@@ -31,17 +31,42 @@ export const listarClientes = async (_req, res) => {
 
 export const crearCliente = async (req, res) => {
   const { nombre, razon_social, cuit, telefono, mail } = req.body;
+  const nombreFinal = nombre?.trim() || razon_social?.trim();
+  const razonFinal = razon_social?.trim() || nombre?.trim();
+
   const [result] = await pool.query(
     "INSERT INTO clientes (nombre, razon_social, cuit, telefono, mail) VALUES (?, ?, ?, ?, ?)",
-    [nombre, razon_social, cuit, telefono || null, mail || null],
+    [nombreFinal, razonFinal, cuit || null, telefono || null, mail || null],
   );
-  res.status(201).json({ id: result.insertId, nombre });
+  res.status(201).json({
+    id: result.insertId,
+    nombre: nombreFinal,
+    razon_social: razonFinal,
+    cuit: cuit || null,
+    telefono: telefono || null,
+    mail: mail || null,
+    activo: 1,
+  });
 };
 
 export const listarEstacionesCliente = async (_req, res) => {
-  const [rows] = await pool.query(
-    "SELECT * FROM estaciones_cliente WHERE activo = 1",
-  );
+  const [rows] = await pool.query(`
+    SELECT
+      ec.id,
+      ec.cliente_id,
+      ec.ubicacion_id,
+      ec.nombre_estacion,
+      ec.cuit_estacion,
+      ec.activo,
+      u.nombre AS ubicacion_nombre,
+      u.direccion,
+      u.localidad,
+      u.latitud,
+      u.longitud
+    FROM estaciones_cliente ec
+    LEFT JOIN ubicaciones u ON u.id = ec.ubicacion_id
+    WHERE ec.activo = 1
+  `);
   res.json(rows);
 };
 
@@ -139,4 +164,22 @@ export const eliminarUbicacion = async (req, res) => {
   }
 
   res.json({ ok: true, id: Number(id) });
+};
+
+// catalogos.controller.js
+export const cambiarEstadoCliente = async (req, res) => {
+  const { id } = req.params;
+  const { activo } = req.body;
+  const valorActivo = activo ? 1 : 0;
+
+  const [result] = await pool.query(
+    "UPDATE clientes SET activo = ? WHERE id = ?",
+    [valorActivo, id],
+  );
+
+  if (result.affectedRows === 0) {
+    return res.status(404).json({ error: "Cliente no encontrado" });
+  }
+
+  res.json({ id: Number(id), activo: valorActivo });
 };

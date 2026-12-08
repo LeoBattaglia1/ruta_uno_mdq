@@ -1,20 +1,20 @@
 import { Router } from "express";
 import {
   listarViajes,
-  obtenerViajeDetalle,
+  obtenerViaje,
   crearViaje,
-  actualizarEstadoViaje,
-  agregarParadaViaje,
-  agregarCargaViaje,
+  actualizarViaje,
+  cambiarEstadoViaje,
+  eliminarViaje,
 } from "../controllers/viajes.controller.js";
 
 const router = Router();
 
 router.get("/", listarViajes);
-router.get("/:id", obtenerViajeDetalle);
+router.get("/:id", obtenerViaje);
 router.post("/", crearViaje);
-router.patch("/:id/estado", actualizarEstadoViaje);
-router.post("/:id/recorrido", agregarParadaViaje);
-router.post("/:id/cargas", agregarCargaViaje);
+router.put("/:id", actualizarViaje);
+router.patch("/:id/estado", cambiarEstadoViaje);
+router.delete("/:id", eliminarViaje);
 
 export default router;

@@ -1,33 +1,22 @@
-import { useState } from "react";
-import { Outlet } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Outlet, useLocation } from "react-router-dom";
 import Header from "../components/Header";
 import Sidebar from "../components/Sidebar";
-import UsuarioModal from "../components/UsuarioModal";
 
-export default function MainLayout() {
-  const [collapsed, setCollapsed] = useState(false);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [usuario, setUsuario] = useState(() => {
-    const saved = localStorage.getItem("usuario_ruta_uno");
-    return saved
-      ? JSON.parse(saved)
-      : {
-          nombre: "Administrador",
-          mail: "admin@rutaunomdq.com",
-          rol: "Administración",
-        };
-  });
+export default function MainLayout({ usuario, onLogout }) {
+  const { pathname } = useLocation();
+  const esInicio = pathname === "/";
+  const [collapsed, setCollapsed] = useState(!esInicio);
 
-  const handleSaveUsuario = (nuevoUsuario) => {
-    setUsuario(nuevoUsuario);
-    localStorage.setItem("usuario_ruta_uno", JSON.stringify(nuevoUsuario));
-  };
+  useEffect(() => {
+    setCollapsed(!esInicio);
+  }, [esInicio]);
 
   return (
     <div className="min-h-screen flex flex-col bg-gradient-to-br from-sky-50/70 via-white to-slate-100 text-slate-800">
       <Header
         usuario={usuario}
-        onOpenUserModal={() => setModalOpen(true)}
+        onLogout={onLogout}
         onToggleSidebar={() => setCollapsed((prev) => !prev)}
       />
 
@@ -38,13 +27,6 @@ export default function MainLayout() {
           <Outlet />
         </main>
       </div>
-      <UsuarioModal
-        key={`${modalOpen}-${usuario.nombre}-${usuario.mail}-${usuario.rol}`}
-        open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        usuario={usuario}
-        onSave={handleSaveUsuario}
-      />
     </div>
   );
 }

@@ -1,17 +1,31 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { X, MapPin, Save, Search } from "lucide-react";
 import { apiRequest } from "../api/client";
 import MapaSelector from "./MapaSelector";
 
-const EMPTY_FORM = {
-  nombre: "",
-  tipo: "PLANTA_CARGA",
-  busqueda: "",
-  direccion: "",
-  localidad: "",
-  latitud: null,
-  longitud: null,
-};
+function buildInitialForm(ubicacionInicial, defaultTipo = "PLANTA_CARGA") {
+  if (ubicacionInicial) {
+    return {
+      nombre: ubicacionInicial.nombre || "",
+      tipo: ubicacionInicial.tipo || defaultTipo,
+      busqueda: ubicacionInicial.direccion || "",
+      direccion: ubicacionInicial.direccion || "",
+      localidad: ubicacionInicial.localidad || "",
+      latitud: ubicacionInicial.latitud ?? null,
+      longitud: ubicacionInicial.longitud ?? null,
+    };
+  }
+
+  return {
+    nombre: "",
+    tipo: defaultTipo,
+    busqueda: "",
+    direccion: "",
+    localidad: "",
+    latitud: null,
+    longitud: null,
+  };
+}
 
 function extraerLocalidad(address = {}) {
   return (
@@ -33,53 +47,82 @@ function extraerDireccionCorta(item) {
   return base || item.display_name?.split(",")?.[0]?.trim() || "";
 }
 
+/**
+ * Modal reutilizable para crear o editar ubicaciones (bases, plantas, estaciones, etc.)
+ * desde distintos módulos (Configuración, Clientes, etc.).
+ * Tip: pasale `key` desde el padre (ej. key={ubicacion?.id || "nueva"}) al abrir.
+ */
 export default function NuevaUbicacionModal({
   open,
   onClose,
   onSaved,
   ubicacionInicial = null,
+  defaultTipo = "PLANTA_CARGA",
+  tituloPersonalizado = "",
+  subtituloPersonalizado = "",
 }) {
   const esEdicion = Boolean(ubicacionInicial?.id);
 
   const [form, setForm] = useState(() =>
-    ubicacionInicial
-      ? {
-          nombre: ubicacionInicial.nombre || "",
-          tipo: ubicacionInicial.tipo || "PLANTA_CARGA",
-          busqueda: ubicacionInicial.direccion || "",
-          direccion: ubicacionInicial.direccion || "",
-          localidad: ubicacionInicial.localidad || "",
-          latitud: ubicacionInicial.latitud ?? null,
-          longitud: ubicacionInicial.longitud ?? null,
-        }
-      : EMPTY_FORM,
+    buildInitialForm(ubicacionInicial, defaultTipo),
   );
-
   const [sugerencias, setSugerencias] = useState([]);
   const [buscando, setBuscando] = useState(false);
+  const [errorBusqueda, setErrorBusqueda] = useState("");
   const [mostrarLista, setMostrarLista] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState("");
 
-  if (!open) return null;
-
-  const buscarOpciones = async (texto) => {
-    if (texto.trim().length < 3) {
-      setSugerencias([]);
+  useEffect(() => {
+    const q = form.busqueda.trim();
+    if (!open || !mostrarLista || q.length < 3) {
       return;
     }
-    setBuscando(true);
-    try {
-      const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5&countrycodes=ar&q=${encodeURIComponent(
-        texto.trim(),
-      )}`;
-      const res = await fetch(url, { headers: { Accept: "application/json" } });
-      const data = await res.json();
-      setSugerencias(Array.isArray(data) ? data : []);
-    } catch {
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setBuscando(true);
+      setErrorBusqueda("");
+      try {
+        const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5&countrycodes=ar&q=${encodeURIComponent(
+          q,
+        )}`;
+        const res = await fetch(url, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        setSugerencias(Array.isArray(data) ? data : []);
+      } catch (err) {
+        if (err.name !== "AbortError") {
+          setSugerencias([]);
+          setErrorBusqueda(
+            "No se pudieron obtener sugerencias de dirección ahora.",
+          );
+        }
+      } finally {
+        setBuscando(false);
+      }
+    }, 450);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [form.busqueda, mostrarLista, open]);
+
+  if (!open) return null;
+
+  const handleCambioBusqueda = (e) => {
+    const val = e.target.value;
+    setForm((prev) => ({ ...prev, busqueda: val, direccion: val }));
+    setMostrarLista(true);
+    if (val.trim().length < 3) {
       setSugerencias([]);
-    } finally {
-      setBuscando(false);
+      setErrorBusqueda("");
     }
   };
 
@@ -98,6 +141,7 @@ export default function NuevaUbicacionModal({
       longitud: lng,
     }));
     setSugerencias([]);
+    setErrorBusqueda("");
     setMostrarLista(false);
     setError("");
   };
@@ -122,7 +166,7 @@ export default function NuevaUbicacionModal({
         }));
       }
     } catch {
-      // Mantiene lat/lng aunque falle la inversa
+      // Mantiene lat/lng aunque falle la búsqueda inversa
     }
   };
 
@@ -173,22 +217,32 @@ export default function NuevaUbicacionModal({
     }
   };
 
+  const tituloModal =
+    tituloPersonalizado || (esEdicion ? "Editar Ubicación" : "Nueva Ubicación");
+
+  const subtituloModal =
+    subtituloPersonalizado ||
+    "Completá el nombre, categoría, dirección o marcá el punto en el mapa";
+
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div className="neuro-surface w-full max-w-2xl rounded-3xl border border-sky-200/90 overflow-hidden my-auto">
-        <div className="px-5 py-4 border-b border-sky-200/70 flex items-center justify-between bg-white/75">
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+      onClick={() => setMostrarLista(false)}
+    >
+      <div
+        className="bg-white w-full max-w-2xl rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
           <div className="flex items-center gap-2.5">
-            <div className="neuro-btn w-9 h-9 rounded-2xl flex items-center justify-center text-sky-600">
+            <div className="w-9 h-9 rounded-2xl bg-sky-100 text-sky-700 flex items-center justify-center">
               <MapPin className="w-5 h-5" />
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-800">
-                {esEdicion ? "Editar Ubicación" : "Nueva Ubicación"}
+                {tituloModal}
               </h2>
-              <p className="text-xs text-slate-500">
-                Modificá nombre, categoría, dirección o marcá el punto en el
-                mapa
-              </p>
+              <p className="text-xs text-slate-500">{subtituloModal}</p>
             </div>
           </div>
 
@@ -216,10 +270,10 @@ export default function NuevaUbicacionModal({
               <input
                 type="text"
                 required
-                placeholder="Ej. Base Ruta Uno / Planta Carga"
+                placeholder="Ej. Base Ruta Uno / Estación YPF"
                 value={form.nombre}
                 onChange={(e) => setForm({ ...form, nombre: e.target.value })}
-                className="w-full px-3.5 py-2 rounded-2xl bg-white border border-sky-200 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
+                className="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
               />
             </div>
 
@@ -230,7 +284,7 @@ export default function NuevaUbicacionModal({
               <select
                 value={form.tipo}
                 onChange={(e) => setForm({ ...form, tipo: e.target.value })}
-                className="w-full px-3.5 py-2 rounded-2xl bg-white border border-sky-200 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
+                className="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
               >
                 <option value="BASE">Base operativa</option>
                 <option value="PLANTA_CARGA">Planta de carga</option>
@@ -249,29 +303,34 @@ export default function NuevaUbicacionModal({
                   type="text"
                   placeholder="Escribí calle, altura o ciudad"
                   value={form.busqueda}
-                  onFocus={() => {
-                    setMostrarLista(true);
-                    buscarOpciones(form.busqueda);
-                  }}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setForm({ ...form, busqueda: val, direccion: val });
-                    setMostrarLista(true);
-                    buscarOpciones(val);
-                  }}
-                  className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-white border border-sky-200 text-base sm:text-sm shadow-2xs focus:outline-none focus:ring-2 focus:ring-sky-400"
+                  onFocus={() => setMostrarLista(true)}
+                  onChange={handleCambioBusqueda}
+                  className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-white border border-slate-200 text-base sm:text-sm shadow-2xs focus:outline-none focus:ring-2 focus:ring-sky-400"
                 />
               </div>
 
-              {mostrarLista && (buscando || sugerencias.length > 0) && (
-                <div className="absolute left-0 right-0 mt-1.5 rounded-2xl bg-white border border-sky-200 shadow-xl z-40 max-h-60 overflow-y-auto divide-y divide-sky-50">
+              {mostrarLista && form.busqueda.trim().length >= 3 && (
+                <div className="absolute left-0 right-0 mt-1.5 rounded-2xl bg-white border border-slate-200 shadow-xl z-[1000] max-h-60 overflow-y-auto divide-y divide-slate-100">
                   {buscando && (
                     <div className="px-4 py-2.5 text-xs text-slate-500">
                       Buscando opciones en el mapa...
                     </div>
                   )}
 
+                  {!buscando && errorBusqueda && (
+                    <div className="px-4 py-2.5 text-xs text-rose-600">
+                      {errorBusqueda}
+                    </div>
+                  )}
+
+                  {!buscando && !errorBusqueda && sugerencias.length === 0 && (
+                    <div className="px-4 py-2.5 text-xs text-slate-500">
+                      Sin resultados para "{form.busqueda.trim()}"
+                    </div>
+                  )}
+
                   {!buscando &&
+                    !errorBusqueda &&
                     sugerencias.map((item) => {
                       const titulo = extraerDireccionCorta(item);
                       const ciudad = extraerLocalidad(item.address);
@@ -300,20 +359,6 @@ export default function NuevaUbicacionModal({
             </div>
           </div>
 
-          {(form.localidad ||
-            (form.latitud !== null && form.longitud !== null)) && (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-sky-50/90 border border-sky-200/80 text-xs text-sky-900">
-              <span>
-                <strong>Ubicación:</strong> {form.localidad || "Punto en mapa"}
-              </span>
-              {form.latitud !== null && form.longitud !== null && (
-                <span className="font-mono text-[11px] text-sky-700">
-                  {form.latitud}, {form.longitud}
-                </span>
-              )}
-            </div>
-          )}
-
           <MapaSelector
             lat={form.latitud ?? ""}
             lng={form.longitud ?? ""}
@@ -325,14 +370,14 @@ export default function NuevaUbicacionModal({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-2xl text-sm font-medium text-slate-600 hover:bg-white/70 cursor-pointer"
+              className="px-4 py-2 rounded-2xl text-sm font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
             >
               Cancelar
             </button>
             <button
               type="submit"
               disabled={guardando}
-              className="neuro-btn-active flex items-center gap-2 px-4 py-2 rounded-2xl text-sm font-semibold text-white disabled:opacity-60 cursor-pointer"
+              className="neuro-btn-add flex items-center gap-2 px-4 py-2 rounded-2xl text-sm font-semibold text-white disabled:opacity-60 cursor-pointer"
             >
               <Save className="w-4 h-4" />
               {guardando

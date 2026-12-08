@@ -4,6 +4,7 @@ import {
   crearUbicacion,
   listarClientes,
   crearCliente,
+  cambiarEstadoCliente,
   listarEstacionesCliente,
   crearEstacionCliente,
   listarProveedores,
@@ -20,7 +21,7 @@ router.post("/ubicaciones", crearUbicacion);
 
 router.get("/clientes", listarClientes);
 router.post("/clientes", crearCliente);
-
+router.patch("/clientes/:id/estado", cambiarEstadoCliente);
 router.get("/estaciones-cliente", listarEstacionesCliente);
 router.post("/estaciones-cliente", crearEstacionCliente);
 

@@ -2,11 +2,13 @@ import pool from "../config/db.js";
 
 const ESTADOS_VALIDOS = new Set(["PROGRAMADO", "EN_PROCESO", "FINALIZADO"]);
 const TIPOS_PARADA_VALIDOS = new Set([
-  "SALIDA",
+  "SOLO_SALIDA",
+  "SALIDA_CARGA",
   "CARGA",
   "DESCARGA",
-  "REGRESO",
+  "LLEGADA",
 ]);
+const TIPOS_MOVIMIENTO_VALIDOS = new Set(["CARGA", "DESCARGA"]);
 
 function calcularDistanciaKm(lat1, lon1, lat2, lon2) {
   const n1 = Number(lat1);
@@ -144,22 +146,27 @@ async function calcularKmTotalesDesdeTramos(conn, tramos = []) {
   return Number(total.toFixed(2));
 }
 
+function resolverTipoParada(t, idx, totalTramos) {
+  const raw = String(t.tipo_parada || "").toUpperCase();
+  if (TIPOS_PARADA_VALIDOS.has(raw)) {
+    return raw;
+  }
+  if (idx === 0) return "SOLO_SALIDA";
+  if (idx === totalTramos - 1) return "LLEGADA";
+  return "DESCARGA";
+}
+
 async function guardarTramosYCargas(conn, viajeId, tramos = [], cargas = []) {
   await conn.query("DELETE FROM viaje_cargas WHERE viaje_id = ?", [viajeId]);
   await conn.query("DELETE FROM viaje_recorrido WHERE viaje_id = ?", [viajeId]);
 
   const recorridoIdsPorIndice = [];
+  const validos = tramos.filter((t) => Boolean(t.ubicacion_id));
 
-  for (let i = 0; i < tramos.length; i++) {
-    const t = tramos[i];
-    if (!t.ubicacion_id) continue;
-
+  for (let i = 0; i < validos.length; i++) {
+    const t = validos[i];
     const orden = t.orden != null ? Number(t.orden) : i + 1;
-    const tipoParada = TIPOS_PARADA_VALIDOS.has(
-      String(t.tipo_parada || "").toUpperCase(),
-    )
-      ? String(t.tipo_parada).toUpperCase()
-      : "DESCARGA";
+    const tipoParada = resolverTipoParada(t, i, validos.length);
 
     const [resRec] = await conn.query(
       `
@@ -191,6 +198,12 @@ async function guardarTramosYCargas(conn, viajeId, tramos = [], cargas = []) {
     const litrosNum = Number(cg.litros);
     if (Number.isNaN(litrosNum) || litrosNum <= 0) continue;
 
+    const tipoMov = TIPOS_MOVIMIENTO_VALIDOS.has(
+      String(cg.tipo || "").toUpperCase(),
+    )
+      ? String(cg.tipo).toUpperCase()
+      : "CARGA";
+
     let recorridoId = cg.viaje_recorrido_id
       ? Number(cg.viaje_recorrido_id)
       : null;
@@ -208,20 +221,12 @@ async function guardarTramosYCargas(conn, viajeId, tramos = [], cargas = []) {
       INSERT INTO viaje_cargas (
         viaje_id,
         viaje_recorrido_id,
+        tipo,
         producto,
-        litros,
-        compartimento
+        litros
       ) VALUES (?, ?, ?, ?, ?)
       `,
-      [
-        viajeId,
-        recorridoId,
-        cg.producto.trim(),
-        litrosNum,
-        cg.compartimento !== "" && cg.compartimento != null
-          ? Number(cg.compartimento)
-          : null,
-      ],
+      [viajeId, recorridoId, tipoMov, cg.producto.trim(), litrosNum],
     );
   }
 }

@@ -33,6 +33,18 @@ const ESTILOS_TARJETA_CLIENTE = [
   "bg-gradient-to-br from-amber-50/80 to-white border-amber-200/90 hover:border-amber-400",
 ];
 
+const ESTILO_TARJETA_VIAJE = {
+  PROGRAMADO: "bg-sky-50/60 border-sky-300",
+  EN_PROCESO: "bg-amber-100/60 border-amber-400",
+  FINALIZADO: "bg-emerald-100/55 border-emerald-400",
+};
+
+const BADGE_ESTADO_VIAJE = {
+  PROGRAMADO: "bg-sky-600 text-white border-sky-700",
+  EN_PROCESO: "bg-amber-600 text-white border-amber-700",
+  FINALIZADO: "bg-emerald-700 text-white border-emerald-800",
+};
+
 function formatearMoneda(valor) {
   const num = Number(valor || 0);
   return num.toLocaleString("es-AR", {
@@ -47,6 +59,23 @@ function formatearFecha(fecha) {
   const d = new Date(fecha);
   if (Number.isNaN(d.getTime())) return String(fecha);
   return d.toLocaleDateString("es-AR");
+}
+
+function agruparProductos(lista = []) {
+  const mapa = new Map();
+  for (const item of lista) {
+    if (item.tipo && String(item.tipo).toUpperCase() !== "CARGA") continue;
+    const prod = String(item.producto || "")
+      .trim()
+      .toUpperCase();
+    const cant = Number(item.litros || 0);
+    if (!prod || cant <= 0) continue;
+    mapa.set(prod, Number(((mapa.get(prod) || 0) + cant).toFixed(2)));
+  }
+  return Array.from(mapa.entries()).map(([producto, total]) => ({
+    producto,
+    total,
+  }));
 }
 
 export default function ClientesPage() {
@@ -104,7 +133,37 @@ export default function ClientesPage() {
   };
 
   useEffect(() => {
-    cargarDatos();
+    let activo = true;
+    Promise.all([
+      apiRequest("/catalogos/clientes"),
+      apiRequest("/catalogos/estaciones-cliente"),
+    ])
+      .then(async ([clis, ests]) => {
+        if (!activo) return;
+        setClientes(Array.isArray(clis) ? clis : []);
+        setEstaciones(Array.isArray(ests) ? ests : []);
+
+        const [vjs, pfs, cbs] = await Promise.all([
+          apiRequest("/viajes").catch(() => []),
+          apiRequest("/finanzas/prefacturas").catch(() => []),
+          apiRequest("/finanzas/cobros-clientes").catch(() => []),
+        ]);
+        if (!activo) return;
+        setViajes(Array.isArray(vjs) ? vjs : []);
+        setPrefacturas(Array.isArray(pfs) ? pfs : []);
+        setCobros(Array.isArray(cbs) ? cbs : []);
+      })
+      .catch((err) => {
+        if (!activo) return;
+        setError(err.message || "No se pudieron cargar los datos de clientes");
+      })
+      .finally(() => {
+        if (activo) setLoading(false);
+      });
+
+    return () => {
+      activo = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -130,6 +189,17 @@ export default function ClientesPage() {
     () => clientes.filter((c) => Number(c.activo ?? 1) === 0),
     [clientes],
   );
+
+  const viajesEnProcesoPorCliente = useMemo(() => {
+    const mapa = new Map();
+    for (const v of viajes) {
+      if (String(v.estado || "").toUpperCase() === "EN_PROCESO") {
+        const key = Number(v.cliente_id);
+        mapa.set(key, (mapa.get(key) || 0) + 1);
+      }
+    }
+    return mapa;
+  }, [viajes]);
 
   const clientesFiltrados = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
@@ -219,6 +289,12 @@ export default function ClientesPage() {
     setModalClienteOpen(true);
   };
 
+  const abrirNuevaEstacionCliente = () => {
+    if (!clienteActivo) return;
+    setEstacionEditando(null);
+    setModalEstacionOpen(true);
+  };
+
   const handleGuardarCliente = async (e) => {
     e.preventDefault();
     setErrorCliente("");
@@ -269,11 +345,11 @@ export default function ClientesPage() {
         ),
       );
 
-      if (
-        nuevoActivo === 0 &&
-        Number(clienteSeleccionadoId) === Number(cli.id)
-      ) {
-        setClienteSeleccionadoId(null);
+      if (nuevoActivo === 0) {
+        setModalClienteOpen(false);
+        if (Number(clienteSeleccionadoId) === Number(cli.id)) {
+          setClienteSeleccionadoId(null);
+        }
       }
     } catch (err) {
       setError(err.message || "No se pudo actualizar el estado del cliente");
@@ -431,7 +507,7 @@ export default function ClientesPage() {
             </div>
           )}
 
-          {clienteActivo && (
+          {clienteActivo ? (
             <>
               <button
                 type="button"
@@ -444,22 +520,23 @@ export default function ClientesPage() {
 
               <button
                 type="button"
-                onClick={() => handleCambiarEstadoCliente(clienteActivo, 0)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs sm:text-sm font-semibold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition cursor-pointer"
+                onClick={abrirNuevaEstacionCliente}
+                className="neuro-btn-add inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-semibold text-white cursor-pointer"
               >
-                Dejar inactivo
+                <Plus className="w-4 h-4" />
+                Nueva estación de servicio
               </button>
             </>
+          ) : (
+            <button
+              type="button"
+              onClick={abrirNuevoCliente}
+              className="neuro-btn-add inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-semibold text-white cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Nuevo cliente
+            </button>
           )}
-
-          <button
-            type="button"
-            onClick={abrirNuevoCliente}
-            className="neuro-btn-add inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-semibold text-white cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Nuevo cliente
-          </button>
         </div>
       </div>
 
@@ -493,6 +570,8 @@ export default function ClientesPage() {
               const cantEst = estaciones.filter(
                 (e) => Number(e.cliente_id) === Number(cli.id),
               ).length;
+              const cantEnProceso =
+                viajesEnProcesoPorCliente.get(Number(cli.id)) || 0;
               const estiloColor =
                 ESTILOS_TARJETA_CLIENTE[idx % ESTILOS_TARJETA_CLIENTE.length];
 
@@ -530,22 +609,21 @@ export default function ClientesPage() {
                     )}
                   </div>
 
-                  <div className="pt-2 border-t border-slate-900/5 flex items-center justify-between gap-2">
+                  <div className="pt-2 border-t border-slate-900/5 flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-white/85 border border-slate-200/80 text-slate-700">
                       <Fuel className="w-3.5 h-3.5 text-sky-600" />
                       {cantEst} {cantEst === 1 ? "estación" : "estaciones"}
                     </span>
 
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleCambiarEstadoCliente(cli, 0);
-                      }}
-                      className="px-2.5 py-1 rounded-xl text-xs font-semibold text-amber-800 bg-amber-100/80 hover:bg-amber-200/80 transition cursor-pointer"
-                    >
-                      Dejar inactivo
-                    </button>
+                    {cantEnProceso > 0 && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-500/15 border border-amber-400/70 text-amber-900">
+                        <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                        <Truck className="w-3.5 h-3.5 text-amber-700" />
+                        {cantEnProceso === 1
+                          ? "Viaje en proceso"
+                          : `${cantEnProceso} viajes en proceso`}
+                      </span>
+                    )}
                   </div>
                 </div>
               );
@@ -555,67 +633,57 @@ export default function ClientesPage() {
       ) : (
         /* PASO 2: Split screen del cliente seleccionado */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* IZQUIERDA: Carnet del cliente (sin foto) + estaciones con ubicación */}
+          {/* IZQUIERDA: Carnet del cliente + estaciones con ubicación */}
           <div className="lg:col-span-5 space-y-5">
-            <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-3.5">
-              <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-sky-700 bg-sky-50 px-2.5 py-0.5 rounded-full">
-                  Cliente
-                </span>
-                <h2 className="text-lg font-bold text-slate-800 mt-1.5">
-                  {clienteActivo.nombre}
-                </h2>
-                {clienteActivo.razon_social && (
-                  <p className="text-xs text-slate-500">
-                    Razón social: {clienteActivo.razon_social}
-                  </p>
-                )}
-                {clienteActivo.cuit && (
-                  <p className="text-xs font-mono text-slate-600 mt-0.5">
-                    CUIT: {clienteActivo.cuit}
-                  </p>
-                )}
-              </div>
-
-              {(clienteActivo.telefono || clienteActivo.mail) && (
-                <div className="space-y-2 pt-2 border-t border-slate-100 text-xs sm:text-sm text-slate-600">
-                  {clienteActivo.telefono && (
-                    <p className="flex items-center gap-2">
-                      <Phone className="w-4 h-4 text-sky-600 shrink-0" />
-                      <span>{clienteActivo.telefono}</span>
+            <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5">
+              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+                <div className="min-w-0">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-sky-700 bg-sky-50 px-2.5 py-0.5 rounded-full">
+                    Cliente
+                  </span>
+                  <h2 className="text-lg font-bold text-slate-800 mt-1.5 truncate">
+                    {clienteActivo.nombre}
+                  </h2>
+                  {clienteActivo.razon_social && (
+                    <p className="text-xs text-slate-500 truncate">
+                      Razón social: {clienteActivo.razon_social}
                     </p>
                   )}
-                  {clienteActivo.mail && (
-                    <p className="flex items-center gap-2">
-                      <Mail className="w-4 h-4 text-sky-600 shrink-0" />
-                      <span>{clienteActivo.mail}</span>
+                  {clienteActivo.cuit && (
+                    <p className="text-xs font-mono text-slate-600 mt-0.5">
+                      CUIT: {clienteActivo.cuit}
                     </p>
                   )}
                 </div>
-              )}
+
+                {(clienteActivo.telefono || clienteActivo.mail) && (
+                  <div className="space-y-1.5 sm:pt-6 text-xs text-slate-600 shrink-0 sm:text-right">
+                    {clienteActivo.telefono && (
+                      <p className="flex items-center sm:justify-end gap-1.5">
+                        <Phone className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                        <span>{clienteActivo.telefono}</span>
+                      </p>
+                    )}
+                    {clienteActivo.mail && (
+                      <p className="flex items-center sm:justify-end gap-1.5">
+                        <Mail className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                        <span className="truncate max-w-[200px]">
+                          {clienteActivo.mail}
+                        </span>
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Estaciones de servicio del cliente con ubicación */}
             <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Fuel className="w-4 h-4 text-sky-700" />
-                  <h3 className="text-base font-bold text-slate-800">
-                    Estaciones ({estacionesCliente.length})
-                  </h3>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEstacionEditando(null);
-                    setModalEstacionOpen(true);
-                  }}
-                  className="neuro-btn-add inline-flex items-center gap-1.5 px-3 py-1.5 rounded-2xl text-xs font-semibold text-white cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Nueva estación
-                </button>
+              <div className="flex items-center gap-2">
+                <Fuel className="w-4 h-4 text-sky-700" />
+                <h3 className="text-base font-bold text-slate-800">
+                  Estaciones ({estacionesCliente.length})
+                </h3>
               </div>
 
               {estacionesCliente.length === 0 ? (
@@ -699,45 +767,107 @@ export default function ClientesPage() {
             </div>
 
             {seccionDerecha === "viajes" && (
-              <div className="space-y-3">
+              <div className="space-y-3.5">
                 {viajesCliente.length === 0 ? (
                   <p className="text-sm text-slate-500 py-6">
                     No hay viajes registrados para este cliente.
                   </p>
                 ) : (
-                  <div className="divide-y divide-slate-100">
-                    {viajesCliente.map((v) => (
-                      <div
-                        key={v.id}
-                        className="py-3 flex items-start justify-between gap-3 text-sm"
-                      >
-                        <div className="min-w-0 space-y-0.5">
-                          <p className="font-semibold text-slate-800 truncate">
-                            {v.numero_orden
-                              ? `Orden #${v.numero_orden}`
-                              : `Viaje #${v.id}`}
-                            {v.cuenta ? ` · ${v.cuenta}` : ""}
-                          </p>
-                          <p className="text-xs text-slate-500">
-                            {formatearFecha(v.fecha_inicio_viaje)}
-                            {v.fecha_fin_viaje
-                              ? ` → ${formatearFecha(v.fecha_fin_viaje)}`
-                              : ""}
-                            {v.kilometros_totales != null
-                              ? ` · ${v.kilometros_totales} km`
-                              : ""}
-                          </p>
-                          {v.observaciones && (
-                            <p className="text-xs text-slate-500 truncate">
-                              {v.observaciones}
+                  <div className="grid grid-cols-1 gap-3.5">
+                    {viajesCliente.map((v) => {
+                      const resumenProductos = agruparProductos(v.cargas);
+                      const estiloTarjeta =
+                        ESTILO_TARJETA_VIAJE[v.estado] ||
+                        "bg-white border-slate-200";
+
+                      const tituloPrincipal = formatearFecha(
+                        v.fecha_inicio_viaje,
+                      );
+
+                      const choferTexto = v.chofer_nombre
+                        ? `${v.chofer_nombre} ${v.chofer_apellido || ""}`.trim()
+                        : `Chofer #${v.chofer_id}`;
+
+                      const camionTexto =
+                        v.camion_patente || `Camión #${v.camion_id}`;
+
+                      return (
+                        <div
+                          key={v.id}
+                          className={`rounded-3xl border-2 shadow-xs px-5 py-4 space-y-2 ${estiloTarjeta}`}
+                        >
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <h4 className="text-lg sm:text-xl font-extrabold text-slate-900">
+                              {tituloPrincipal}
+                            </h4>
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${
+                                BADGE_ESTADO_VIAJE[v.estado] ||
+                                "bg-slate-100 text-slate-700 border-slate-200"
+                              }`}
+                            >
+                              {String(v.estado || "").replace("_", " ")}
+                            </span>
+                            <span className="text-xs font-semibold text-sky-800 bg-white/85 border border-sky-200 px-2.5 py-0.5 rounded-full">
+                              {Number(v.kilometros_totales || 0)} km
+                            </span>
+                          </div>
+
+                          <div className="text-xs sm:text-sm font-semibold text-slate-800 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                            <span>Chofer: {choferTexto}</span>
+                            <span>·</span>
+                            <span className="inline-flex items-center gap-1">
+                              <Truck className="w-3.5 h-3.5 text-sky-700" />
+                              Camión: {camionTexto}
+                            </span>
+
+                            {resumenProductos.length > 0 && (
+                              <>
+                                <span>·</span>
+                                <span className="inline-flex flex-wrap items-center gap-1.5">
+                                  {resumenProductos.map((item) => (
+                                    <span
+                                      key={item.producto}
+                                      className="px-2.5 py-0.5 rounded-xl bg-white/90 border border-slate-200 text-xs font-semibold text-slate-800"
+                                    >
+                                      {item.total} L · {item.producto}
+                                    </span>
+                                  ))}
+                                </span>
+                              </>
+                            )}
+                          </div>
+
+                          {(v.cuenta ||
+                            v.cot ||
+                            v.numero_orden ||
+                            v.observaciones) && (
+                            <p className="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
+                              {v.cuenta && (
+                                <span>
+                                  <strong>Cuenta:</strong> {v.cuenta}
+                                </span>
+                              )}
+                              {v.cot && (
+                                <span>
+                                  <strong>COT:</strong> {v.cot}
+                                </span>
+                              )}
+                              {v.numero_orden && (
+                                <span>
+                                  <strong>Orden Nº:</strong> {v.numero_orden}
+                                </span>
+                              )}
+                              {v.observaciones && (
+                                <span>
+                                  <strong>Obs:</strong> {v.observaciones}
+                                </span>
+                              )}
                             </p>
                           )}
                         </div>
-                        <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-100 text-sky-800 shrink-0">
-                          {v.estado || "Registrado"}
-                        </span>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -933,22 +1063,38 @@ export default function ClientesPage() {
                 />
               </div>
 
-              <div className="pt-2 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setModalClienteOpen(false)}
-                  className="px-4 py-2 rounded-2xl text-sm font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={guardandoCliente}
-                  className="neuro-btn-add inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-sm font-semibold text-white disabled:opacity-60 cursor-pointer"
-                >
-                  <Save className="w-4 h-4" />
-                  {guardandoCliente ? "Guardando..." : "Guardar"}
-                </button>
+              <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
+                {clienteEditando ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCambiarEstadoCliente(clienteEditando, 0)
+                    }
+                    className="px-3.5 py-2 rounded-2xl text-xs sm:text-sm font-semibold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition cursor-pointer"
+                  >
+                    Dejar inactivo
+                  </button>
+                ) : (
+                  <div />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setModalClienteOpen(false)}
+                    className="px-4 py-2 rounded-2xl text-sm font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={guardandoCliente}
+                    className="neuro-btn-add inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-sm font-semibold text-white disabled:opacity-60 cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    {guardandoCliente ? "Guardando..." : "Guardar"}
+                  </button>
+                </div>
               </div>
             </form>
           </div>

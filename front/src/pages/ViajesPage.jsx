@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Plus,
   Trash2,
@@ -605,7 +605,7 @@ export default function ViajesPage() {
   const [guardando, setGuardando] = useState(false);
   const [errorForm, setErrorForm] = useState("");
 
-  const cargarTodo = async () => {
+  const cargarTodo = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
@@ -628,10 +628,39 @@ export default function ViajesPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    cargarTodo();
+    let activo = true;
+    Promise.all([
+      apiRequest("/viajes"),
+      apiRequest("/catalogos/ubicaciones"),
+      apiRequest("/catalogos/estaciones-cliente").catch(() => []),
+      apiRequest("/catalogos/clientes"),
+      apiRequest("/flota/camiones").catch(() => []),
+      apiRequest("/flota/choferes").catch(() => []),
+    ])
+      .then(([vjs, ubs, ests, clis, cms, chs]) => {
+        if (!activo) return;
+        setViajes(Array.isArray(vjs) ? vjs : []);
+        setUbicaciones(Array.isArray(ubs) ? ubs : []);
+        setEstacionesCliente(Array.isArray(ests) ? ests : []);
+        setClientes(Array.isArray(clis) ? clis : []);
+        setCamiones(Array.isArray(cms) ? cms : []);
+        setChoferes(Array.isArray(chs) ? chs : []);
+        setError("");
+      })
+      .catch((err) => {
+        if (!activo) return;
+        setError(err.message || "No se pudieron cargar los viajes");
+      })
+      .finally(() => {
+        if (activo) setLoading(false);
+      });
+
+    return () => {
+      activo = false;
+    };
   }, []);
 
   const ubicacionesEmpresa = useMemo(() => {
@@ -913,7 +942,9 @@ export default function ViajesPage() {
     if (!vistaFormulario) return;
 
     let cancelado = false;
-    setCalculandoRuta(true);
+    Promise.resolve().then(() => {
+      if (!cancelado) setCalculandoRuta(true);
+    });
 
     Promise.all(
       paresTramosCoords.map(async (pt) => {
@@ -965,7 +996,7 @@ export default function ViajesPage() {
     return () => {
       cancelado = true;
     };
-  }, [vistaFormulario, claveParesCoords]);
+  }, [vistaFormulario, claveParesCoords, paresTramosCoords]);
 
   const handleSeleccionarRutaTramo = (tramoIdx, nuevaIdx) => {
     setRutasPorTramo((prev) => ({
@@ -1009,17 +1040,8 @@ export default function ViajesPage() {
     [tramosConRuta],
   );
 
-  useEffect(() => {
-    if (!editandoKmTotales) {
-      setForm((prev) => ({
-        ...prev,
-        kilometros_totales: String(sumaKmTramos),
-      }));
-    }
-  }, [sumaKmTramos, editandoKmTotales]);
-
   const kmTotalesFinales = useMemo(() => {
-    if (editandoKmTotales || form.kilometros_totales !== "") {
+    if (editandoKmTotales && form.kilometros_totales !== "") {
       const n = Number(form.kilometros_totales);
       return Number.isNaN(n) ? sumaKmTramos : Number(n.toFixed(2));
     }
@@ -2670,7 +2692,13 @@ export default function ViajesPage() {
                     </span>
                     <button
                       type="button"
-                      onClick={() => setEditandoKmTotales(true)}
+                      onClick={() => {
+                        setForm((prev) => ({
+                          ...prev,
+                          kilometros_totales: String(sumaKmTramos),
+                        }));
+                        setEditandoKmTotales(true);
+                      }}
                       className="px-2.5 py-1 rounded-xl bg-white border border-slate-200 text-[11px] font-semibold text-sky-800 hover:bg-sky-50 cursor-pointer"
                     >
                       Modificar
@@ -3059,14 +3087,14 @@ export default function ViajesPage() {
                 type="button"
                 onClick={() => setModalPuntoEnProceso(null)}
                 disabled={guardandoModalPunto}
-                className="neuro-btn px-4 py-2 rounded-2xl text-xs font-semibold text-slate-700 cursor-pointer"
+                className="neuro-btn px-4 py-2 rounded-2xl text-xs sm:text-sm font-semibold text-slate-700 cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
                 disabled={guardandoModalPunto}
-                className="neuro-btn-add inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-semibold text-white disabled:opacity-60 cursor-pointer"
+                className="neuro-btn-add inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs sm:text-sm font-semibold text-white disabled:opacity-60 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
                 {guardandoModalPunto ? "Guardando..." : "Guardar"}

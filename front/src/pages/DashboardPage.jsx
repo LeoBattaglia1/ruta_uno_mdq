@@ -1,6 +1,5 @@
 import { Link } from "react-router-dom";
 import {
-  Route,
   Fuel,
   AlertTriangle,
   Wallet,
@@ -8,6 +7,9 @@ import {
   ArrowRight,
   BarChart3,
   ShieldCheck,
+  Truck,
+  Clock,
+  Sparkles,
 } from "lucide-react";
 
 const VIAJES_HOY = [
@@ -30,32 +32,40 @@ const VIAJES_HOY = [
 export default function DashboardPage() {
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5 auto-rows-min">
-      {/* Bento 1: Hero ancho (2 cols) */}
-      <div className="md:col-span-2 rounded-3xl bg-gradient-to-br from-sky-600 via-sky-500 to-blue-700 text-white p-6 shadow-[8px_8px_20px_rgba(2,132,199,0.22)] flex flex-col justify-between gap-5">
-        <div>
-          <span className="inline-block text-[11px] font-bold uppercase tracking-wider bg-white/20 px-3 py-1 rounded-full">
-            Logística Ruta Uno MDQ · Mar del Plata
-          </span>
-          <h2 className="text-2xl font-bold mt-3 leading-snug">
-            Operación diaria y control de flota
-          </h2>
-          <p className="text-sm text-sky-100 mt-1.5 max-w-xl">
-            Organizá viajes multi-parada, mantenimientos, consumos de gasoil,
-            cuentas corrientes y resúmenes para contaduría desde un solo lugar.
-          </p>
+      {/* Bento 1: Hero principal animado (3 cols en xl para reemplazar Viajes Activos) */}
+      <div className="group relative overflow-hidden md:col-span-2 xl:col-span-3 rounded-3xl bg-gradient-to-br from-sky-600 via-blue-600 to-indigo-700 text-white p-6 sm:p-7 shadow-[0_14px_30px_rgba(2,132,199,0.28)] flex flex-col justify-between gap-6 transition-all duration-300 hover:shadow-[0_18px_36px_rgba(2,132,199,0.36)]">
+        {/* Destellos animados de fondo */}
+        <div className="pointer-events-none absolute -right-12 -top-12 w-56 h-56 rounded-full bg-white/15 blur-2xl transition-transform duration-700 group-hover:scale-125" />
+        <div className="pointer-events-none absolute right-24 -bottom-16 w-44 h-44 rounded-full bg-cyan-300/20 blur-2xl animate-pulse" />
+
+        <div className="relative z-10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider bg-white/20 backdrop-blur-xs px-3 py-1 rounded-full">
+              <Sparkles className="w-3.5 h-3.5 text-amber-300 animate-pulse" />
+              Ruta Uno MDQ
+            </span>
+            <h2 className="text-2xl sm:text-3xl font-extrabold mt-3 tracking-tight">
+              Control de flota y logística
+            </h2>
+          </div>
+
+          <div className="hidden sm:flex items-center justify-center w-16 h-16 rounded-3xl bg-white/15 border border-white/25 backdrop-blur-xs shadow-inner group-hover:scale-105 group-hover:-rotate-3 transition-all duration-300">
+            <Truck className="w-8 h-8 text-white" />
+          </div>
         </div>
 
-        <div className="flex flex-wrap gap-3">
+        <div className="relative z-10 flex flex-wrap items-center gap-3">
           <Link
-            to="/viajes"
-            className="neuro-btn inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl text-sky-800 hover:text-white font-semibold text-sm transition"
+            to="/viajes?nuevo=1"
+            className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-white text-sky-800 hover:bg-sky-50 font-bold text-sm shadow-lg shadow-sky-950/20 hover:-translate-y-0.5 active:scale-95 transition-all duration-200"
           >
-            <PlusCircle className="w-4 h-4" />
+            <PlusCircle className="w-4 h-4 text-sky-600" />
             Planificar viaje
           </Link>
+
           <Link
             to="/flota"
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-sky-900/35 hover:bg-sky-900/50 border border-white/25 text-white font-semibold text-sm transition"
+            className="inline-flex items-center gap-2 px-4 py-3 rounded-2xl bg-white/15 hover:bg-white/25 border border-white/25 text-white font-semibold text-sm backdrop-blur-xs hover:-translate-y-0.5 transition-all duration-200"
           >
             <Fuel className="w-4 h-4" />
             Flota y consumos
@@ -63,153 +73,162 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Bento 2: Métrica Viajes */}
-      <Link
-        to="/viajes"
-        className="neuro-surface group rounded-3xl p-5 flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5"
-      >
-        <div className="flex items-center justify-between">
-          <div className="neuro-btn w-11 h-11 rounded-2xl flex items-center justify-center text-sky-600">
-            <Route className="w-5 h-5" />
-          </div>
-          <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-sky-100 text-sky-700">
-            Hoy
-          </span>
-        </div>
-        <div className="mt-5">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-            Viajes Activos
-          </p>
-          <p className="text-3xl font-extrabold text-slate-800 mt-1">0</p>
-          <p className="text-xs text-slate-500 mt-1 flex items-center justify-between">
-            <span>Programados y en proceso</span>
-            <ArrowRight className="w-4 h-4 text-sky-600 group-hover:translate-x-1 transition-transform" />
-          </p>
-        </div>
-      </Link>
-
-      {/* Bento 3: Tarjeta vertical alta (1 col x 2 filas en desktop) */}
-      <div className="neuro-surface xl:row-span-2 rounded-3xl p-5 flex flex-col justify-between gap-4">
+      {/* Bento 2: Vencimientos y Alertas (tarjeta vertical alta con estilo vibrante) */}
+      <div className="xl:row-span-2 rounded-3xl bg-gradient-to-b from-amber-50 via-white to-orange-50/70 border border-amber-200/80 shadow-xs p-5 flex flex-col justify-between gap-4 transition-all duration-300 hover:-translate-y-1 hover:shadow-md">
         <div>
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2.5">
-              <div className="neuro-btn w-10 h-10 rounded-2xl flex items-center justify-center text-amber-600">
-                <AlertTriangle className="w-5 h-5" />
+              <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center shadow-sm">
+                <AlertTriangle className="w-5 h-5 animate-pulse" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-slate-800">
-                  Vencimientos y Alertas
+                <h3 className="text-sm font-extrabold text-slate-800">
+                  Vencimientos
                 </h3>
-                <p className="text-[11px] text-slate-500">Control preventivo</p>
+                <span className="text-[11px] font-semibold text-amber-700">
+                  Alertas activas
+                </span>
               </div>
             </div>
           </div>
 
-          <div className="space-y-3">
-            <div className="p-3.5 rounded-2xl bg-white/80 border border-sky-100 shadow-2xs">
-              <div className="flex items-center gap-2 text-xs font-bold text-sky-900">
+          <div className="space-y-2.5">
+            <div className="p-3 rounded-2xl bg-white/90 border border-amber-200/70 shadow-2xs flex items-center justify-between gap-2 hover:border-amber-400 transition">
+              <div className="flex items-center gap-2.5">
                 <ShieldCheck className="w-4 h-4 text-sky-600 shrink-0" />
-                <span>Documentación de Flota</span>
+                <span className="text-xs font-bold text-slate-800">
+                  VTV y Seguros Flota
+                </span>
               </div>
-              <p className="text-xs text-slate-500 mt-1">
-                VTV, seguros y habilitaciones de cada camión registrado.
-              </p>
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
             </div>
 
-            <div className="p-3.5 rounded-2xl bg-white/80 border border-sky-100 shadow-2xs">
-              <p className="text-xs font-bold text-sky-900">
-                Licencias de Choferes
-              </p>
-              <p className="text-xs text-slate-500 mt-1">
-                Seguimiento de vencimientos y novedades del mes.
-              </p>
+            <div className="p-3 rounded-2xl bg-white/90 border border-amber-200/70 shadow-2xs flex items-center justify-between gap-2 hover:border-amber-400 transition">
+              <div className="flex items-center gap-2.5">
+                <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                <span className="text-xs font-bold text-slate-800">
+                  Licencias Choferes
+                </span>
+              </div>
+              <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping" />
             </div>
 
-            <div className="p-3.5 rounded-2xl bg-white/80 border border-sky-100 shadow-2xs">
-              <p className="text-xs font-bold text-sky-900">
-                eCheqs y Cruces Quincenales
-              </p>
-              <p className="text-xs text-slate-500 mt-1">
-                Vencimientos de valores y compensaciones de gasoil.
-              </p>
+            <div className="p-3 rounded-2xl bg-white/90 border border-amber-200/70 shadow-2xs flex items-center justify-between gap-2 hover:border-amber-400 transition">
+              <div className="flex items-center gap-2.5">
+                <Wallet className="w-4 h-4 text-indigo-600 shrink-0" />
+                <span className="text-xs font-bold text-slate-800">
+                  eCheqs y Quincenas
+                </span>
+              </div>
+              <span className="w-2 h-2 rounded-full bg-sky-500" />
             </div>
           </div>
         </div>
 
         <Link
           to="/choferes"
-          className="neuro-btn w-full py-2.5 px-4 rounded-2xl text-xs font-bold text-sky-700 hover:text-white hover:bg-gradient-to-r hover:from-sky-500 hover:to-blue-600 text-center transition"
+          className="w-full py-2.5 px-4 rounded-2xl text-xs font-bold text-white bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 shadow-xs text-center transition-all duration-200 hover:shadow-md"
         >
-          Ver choferes y vencimientos
+          Ver choferes
         </Link>
       </div>
 
-      {/* Bento 4: Métrica Combustible */}
+      {/* Bento 3: Métrica Combustible (con gradiente vibrante) */}
       <Link
         to="/datos"
-        className="neuro-surface group rounded-3xl p-5 flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5"
+        className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-cyan-500 via-sky-600 to-blue-700 text-white p-5 flex flex-col justify-between shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-lg hover:shadow-sky-500/25"
       >
         <div className="flex items-center justify-between">
-          <div className="neuro-btn w-11 h-11 rounded-2xl flex items-center justify-center text-blue-600">
-            <Fuel className="w-5 h-5" />
+          <div className="w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center group-hover:scale-110 transition-transform duration-300">
+            <Fuel className="w-5 h-5 text-white" />
           </div>
-          <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-blue-100 text-blue-700">
+          <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-white/20 text-white">
             Mes
           </span>
         </div>
-        <div className="mt-5">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+
+        <div className="mt-6">
+          <p className="text-xs font-bold uppercase tracking-wider text-sky-100">
             Litros Transportados
           </p>
-          <p className="text-3xl font-extrabold text-slate-800 mt-1">0 L</p>
-          <p className="text-xs text-slate-500 mt-1 flex items-center justify-between">
-            <span>Consolidado de cargas</span>
-            <ArrowRight className="w-4 h-4 text-blue-600 group-hover:translate-x-1 transition-transform" />
-          </p>
+          <div className="flex items-end justify-between mt-1">
+            <p className="text-3xl font-extrabold tracking-tight">0 L</p>
+            <ArrowRight className="w-5 h-5 text-white/90 group-hover:translate-x-1.5 transition-transform" />
+          </div>
         </div>
       </Link>
 
-      {/* Bento 5: Métrica Finanzas */}
+      {/* Bento 4: Métrica Finanzas (con gradiente esmeralda/teal) */}
       <Link
         to="/finanzas"
-        className="neuro-surface group rounded-3xl p-5 flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5"
+        className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-500 via-teal-600 to-cyan-700 text-white p-5 flex flex-col justify-between shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-lg hover:shadow-teal-500/25"
       >
         <div className="flex items-center justify-between">
-          <div className="neuro-btn w-11 h-11 rounded-2xl flex items-center justify-center text-teal-600">
-            <Wallet className="w-5 h-5" />
+          <div className="w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center group-hover:scale-110 transition-transform duration-300">
+            <Wallet className="w-5 h-5 text-white" />
           </div>
-          <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-teal-100 text-teal-700">
+          <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-white/20 text-white">
             Caja
           </span>
         </div>
-        <div className="mt-5">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+
+        <div className="mt-6">
+          <p className="text-xs font-bold uppercase tracking-wider text-emerald-100">
             Facturación y Cobros
           </p>
-          <p className="text-2xl font-extrabold text-slate-800 mt-1">$ 0,00</p>
-          <p className="text-xs text-slate-500 mt-1 flex items-center justify-between">
-            <span>Prefacturas y pagos</span>
-            <ArrowRight className="w-4 h-4 text-teal-600 group-hover:translate-x-1 transition-transform" />
-          </p>
+          <div className="flex items-end justify-between mt-1">
+            <p className="text-2xl font-extrabold tracking-tight">$ 0,00</p>
+            <ArrowRight className="w-5 h-5 text-white/90 group-hover:translate-x-1.5 transition-transform" />
+          </div>
         </div>
       </Link>
 
-      {/* Bento 6: Tabla de viajes ancha (2 cols) */}
-      <div className="neuro-surface md:col-span-2 rounded-3xl p-5">
+      {/* Bento 5: Acceso rápido a Datos (con gradiente índigo/violeta) */}
+      <Link
+        to="/datos"
+        className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-indigo-500 via-indigo-600 to-violet-700 text-white p-5 flex flex-col justify-between shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-lg hover:shadow-indigo-500/25"
+      >
+        <div className="flex items-center justify-between">
+          <div className="w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center group-hover:scale-110 transition-transform duration-300">
+            <BarChart3 className="w-5 h-5 text-white" />
+          </div>
+          <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-white/20 text-white">
+            Informes
+          </span>
+        </div>
+
+        <div className="mt-6">
+          <p className="text-xs font-bold uppercase tracking-wider text-indigo-100">
+            Datos y Contaduría
+          </p>
+          <div className="flex items-end justify-between mt-1">
+            <p className="text-xl font-extrabold tracking-tight">
+              Estadísticas
+            </p>
+            <ArrowRight className="w-5 h-5 text-white/90 group-hover:translate-x-1.5 transition-transform" />
+          </div>
+        </div>
+      </Link>
+
+      {/* Bento 6: Tabla de Viajes Programados y en Proceso (ancho completo en xl) */}
+      <div className="neuro-surface md:col-span-2 xl:col-span-4 rounded-3xl p-5 sm:p-6">
         <div className="flex items-center justify-between mb-4">
-          <div>
-            <h3 className="text-base font-bold text-slate-800">
+          <div className="flex items-center gap-2.5">
+            <span className="relative flex h-3 w-3">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
+              <span className="relative inline-flex rounded-full h-3 w-3 bg-amber-500" />
+            </span>
+            <h3 className="text-base sm:text-lg font-extrabold text-slate-800">
               Viajes Programados y en Proceso
             </h3>
-            <p className="text-xs text-slate-500">
-              Unidades en movimiento o próximas a salir
-            </p>
           </div>
+
           <Link
             to="/viajes"
-            className="text-xs font-bold text-sky-700 hover:text-sky-900 flex items-center gap-1"
+            className="group text-xs font-bold text-sky-700 hover:text-sky-900 inline-flex items-center gap-1 bg-white/80 px-3 py-1.5 rounded-xl border border-sky-200/80 transition"
           >
-            Ir a Viajes <ArrowRight className="w-3.5 h-3.5" />
+            Ver todos{" "}
+            <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
           </Link>
         </div>
 
@@ -217,58 +236,50 @@ export default function DashboardPage() {
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-sky-200/70 text-[11px] uppercase tracking-wider text-slate-400">
-                <th className="py-2 pr-3">Unidad</th>
-                <th className="py-2 px-3">Chofer</th>
-                <th className="py-2 px-3">Recorrido</th>
-                <th className="py-2 pl-3">Estado</th>
+                <th className="py-2.5 pr-3">Unidad</th>
+                <th className="py-2.5 px-3">Chofer</th>
+                <th className="py-2.5 px-3">Recorrido</th>
+                <th className="py-2.5 pl-3 text-right">Estado</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-sky-100 text-sm">
-              {VIAJES_HOY.map((viaje) => (
-                <tr key={viaje.id} className="hover:bg-white/60 transition">
-                  <td className="py-3 pr-3 font-bold text-slate-800">
-                    {viaje.unidad}
-                  </td>
-                  <td className="py-3 px-3 text-slate-600">{viaje.chofer}</td>
-                  <td className="py-3 px-3 text-slate-600">{viaje.tramo}</td>
-                  <td className="py-3 pl-3">
-                    <span
-                      className={`inline-block text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
-                        viaje.estado === "EN_PROCESO"
-                          ? "bg-amber-100 text-amber-800"
-                          : "bg-sky-100 text-sky-800"
-                      }`}
-                    >
-                      {viaje.estado}
-                    </span>
-                  </td>
-                </tr>
-              ))}
+              {VIAJES_HOY.map((viaje) => {
+                const enProceso = viaje.estado === "EN_PROCESO";
+                return (
+                  <tr
+                    key={viaje.id}
+                    className="hover:bg-white/70 transition-colors"
+                  >
+                    <td className="py-3 pr-3 font-bold text-slate-800">
+                      {viaje.unidad}
+                    </td>
+                    <td className="py-3 px-3 text-slate-600">{viaje.chofer}</td>
+                    <td className="py-3 px-3 text-slate-600">{viaje.tramo}</td>
+                    <td className="py-3 pl-3 text-right">
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-3 py-1 rounded-full ${
+                          enProceso
+                            ? "bg-amber-100 text-amber-800 border border-amber-300"
+                            : "bg-sky-100 text-sky-800 border border-sky-300"
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            enProceso
+                              ? "bg-amber-500 animate-pulse"
+                              : "bg-sky-600"
+                          }`}
+                        />
+                        {viaje.estado.replace("_", " ")}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       </div>
-
-      {/* Bento 7: Acceso a Datos e Informes (1 col) */}
-      <Link
-        to="/datos"
-        className="neuro-surface group rounded-3xl p-5 flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5"
-      >
-        <div className="neuro-btn w-11 h-11 rounded-2xl flex items-center justify-center text-indigo-600">
-          <BarChart3 className="w-5 h-5" />
-        </div>
-        <div className="mt-4">
-          <h3 className="text-sm font-bold text-slate-800">
-            Datos y Contaduría
-          </h3>
-          <p className="text-xs text-slate-500 mt-1">
-            Estadísticas, IVA ventas vs. compras y resúmenes mensuales.
-          </p>
-          <span className="mt-3 inline-flex items-center gap-1 text-xs font-bold text-indigo-600 group-hover:translate-x-1 transition-transform">
-            Abrir informes <ArrowRight className="w-3.5 h-3.5" />
-          </span>
-        </div>
-      </Link>
     </div>
   );
 }

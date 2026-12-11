@@ -1,8 +1,19 @@
 import { NavLink } from "react-router-dom";
-import { ChevronRight, ChevronLeft } from "lucide-react";
+import { ChevronRight, ChevronLeft, BarChart3 } from "lucide-react";
 import { MENU_ITEMS } from "../utils/menuConfig";
 
 export default function Sidebar({ collapsed, setCollapsed }) {
+  const items = MENU_ITEMS.some((item) => item.to === "/datos")
+    ? MENU_ITEMS
+    : [
+        ...MENU_ITEMS,
+        {
+          to: "/datos",
+          shortLabel: "Datos",
+          icon: BarChart3,
+        },
+      ];
+
   return (
     <aside
       className={`relative shrink-0 bg-gradient-to-b from-sky-50/90 via-[#eef7fd] to-[#e2f1fb] border-r border-sky-200/80 transition-all duration-300 ease-in-out z-20 flex flex-col justify-between ${
@@ -10,7 +21,7 @@ export default function Sidebar({ collapsed, setCollapsed }) {
       }`}
     >
       <nav className="p-3 flex flex-col gap-2.5 mt-1">
-        {MENU_ITEMS.map(({ to, shortLabel, icon: Icon }) => (
+        {items.map(({ to, shortLabel, icon: Icon }) => (
           <NavLink
             key={to}
             to={to}

@@ -14,6 +14,8 @@ import {
   Pencil,
   ChevronDown,
   RotateCcw,
+  Gauge,
+  Box,
 } from "lucide-react";
 import { apiRequest } from "../api/client";
 import NuevaUbicacionModal from "../components/NuevaUbicacionModal";
@@ -24,7 +26,14 @@ const EMPTY_CLIENTE = {
   cuit: "",
   telefono: "",
   mail: "",
+  tipo_cobro: "KILOMETRO",
 };
+
+const TIPOS_COBRO = [
+  { value: "KILOMETRO", label: "Por kilómetro" },
+  { value: "LITRO", label: "Por litro" },
+  { value: "METRO_CUBICO", label: "Por metro cúbico" },
+];
 
 const ESTILOS_TARJETA_CLIENTE = [
   "bg-gradient-to-br from-sky-50 to-white border-sky-200/90 hover:border-sky-400",
@@ -44,6 +53,22 @@ const BADGE_ESTADO_VIAJE = {
   EN_PROCESO: "bg-amber-600 text-white border-amber-700",
   FINALIZADO: "bg-emerald-700 text-white border-emerald-800",
 };
+
+function etiquetaTipoCobro(valor) {
+  const upper = String(valor || "KILOMETRO").toUpperCase();
+  if (upper === "LITRO") return "Por litro";
+  if (upper === "METRO_CUBICO") return "Por metro cúbico";
+  return "Por kilómetro";
+}
+
+function IconoTipoCobro({ tipo }) {
+  const upper = String(tipo || "KILOMETRO").toUpperCase();
+  if (upper === "LITRO") return <Fuel className="w-3.5 h-3.5 text-sky-700" />;
+  if (upper === "METRO_CUBICO") {
+    return <Box className="w-3.5 h-3.5 text-indigo-700" />;
+  }
+  return <Gauge className="w-3.5 h-3.5 text-emerald-700" />;
+}
 
 function formatearMoneda(valor) {
   const num = Number(valor || 0);
@@ -87,21 +112,18 @@ export default function ClientesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  // Selección y vista
   const [clienteSeleccionadoId, setClienteSeleccionadoId] = useState(null);
   const [busqueda, setBusqueda] = useState("");
-  const [seccionDerecha, setSeccionDerecha] = useState("viajes"); // "viajes" | "pagos"
+  const [seccionDerecha, setSeccionDerecha] = useState("viajes");
   const [inactivosOpen, setInactivosOpen] = useState(false);
   const dropdownInactivosRef = useRef(null);
 
-  // Modal Cliente
   const [modalClienteOpen, setModalClienteOpen] = useState(false);
   const [clienteEditando, setClienteEditando] = useState(null);
   const [formCliente, setFormCliente] = useState(EMPTY_CLIENTE);
   const [guardandoCliente, setGuardandoCliente] = useState(false);
   const [errorCliente, setErrorCliente] = useState("");
 
-  // Modal Estación (reutiliza NuevaUbicacionModal)
   const [modalEstacionOpen, setModalEstacionOpen] = useState(false);
   const [estacionEditando, setEstacionEditando] = useState(null);
 
@@ -208,7 +230,13 @@ export default function ClientesPage() {
       const nombre = (c.nombre || "").toLowerCase();
       const razon = (c.razon_social || "").toLowerCase();
       const cuit = (c.cuit || "").toLowerCase();
-      return nombre.includes(q) || razon.includes(q) || cuit.includes(q);
+      const tipo = etiquetaTipoCobro(c.tipo_cobro).toLowerCase();
+      return (
+        nombre.includes(q) ||
+        razon.includes(q) ||
+        cuit.includes(q) ||
+        tipo.includes(q)
+      );
     });
   }, [clientesActivos, busqueda]);
 
@@ -284,6 +312,11 @@ export default function ClientesPage() {
       cuit: cli.cuit || "",
       telefono: cli.telefono || "",
       mail: cli.mail || "",
+      tipo_cobro: ["KILOMETRO", "LITRO", "METRO_CUBICO"].includes(
+        String(cli.tipo_cobro || "").toUpperCase(),
+      )
+        ? String(cli.tipo_cobro).toUpperCase()
+        : "KILOMETRO",
     });
     setErrorCliente("");
     setModalClienteOpen(true);
@@ -307,6 +340,7 @@ export default function ClientesPage() {
       cuit: formCliente.cuit.trim(),
       telefono: formCliente.telefono.trim() || null,
       mail: formCliente.mail.trim() || null,
+      tipo_cobro: formCliente.tipo_cobro,
     };
 
     try {
@@ -393,7 +427,7 @@ export default function ClientesPage() {
 
   return (
     <div className="space-y-6">
-      {/* Encabezado: Título + Buscador + Contador Activos/Inactivos + Acciones */}
+      {/* Encabezado */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0">
           {clienteActivo && (
@@ -416,7 +450,7 @@ export default function ClientesPage() {
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
-                placeholder="Buscar cliente o CUIT..."
+                placeholder="Buscar cliente, CUIT o cobro..."
                 value={busqueda}
                 onChange={(e) => setBusqueda(e.target.value)}
                 className="w-full pl-10 pr-4 py-2 rounded-2xl bg-white border border-slate-200 text-sm shadow-2xs focus:outline-none focus:ring-2 focus:ring-sky-400"
@@ -426,7 +460,6 @@ export default function ClientesPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          {/* Contador Activos / Inactivos con desplegable para reactivar */}
           {!clienteActivo && (
             <div className="relative" ref={dropdownInactivosRef}>
               <div className="inline-flex items-center rounded-2xl bg-white border border-slate-200 shadow-2xs overflow-hidden text-xs font-semibold">
@@ -546,7 +579,7 @@ export default function ClientesPage() {
         </div>
       )}
 
-      {/* PASO 1: Selección de un único cliente activo */}
+      {/* PASO 1: Tarjetas de clientes */}
       {!clienteActivo ? (
         loading ? (
           <p className="text-sm text-slate-500 py-6">Cargando clientes...</p>
@@ -593,20 +626,29 @@ export default function ClientesPage() {
                   }}
                   className={`text-left p-5 rounded-3xl border shadow-xs hover:shadow-md transform hover:scale-[1.02] transition-all duration-200 flex flex-col justify-between gap-4 cursor-pointer ${estiloColor}`}
                 >
-                  <div className="space-y-1">
-                    <h2 className="text-lg sm:text-xl font-extrabold text-slate-800 leading-snug">
-                      {cli.nombre}
-                    </h2>
-                    {cli.razon_social && cli.razon_social !== cli.nombre && (
-                      <p className="text-xs font-medium text-slate-600 truncate">
-                        {cli.razon_social}
-                      </p>
-                    )}
-                    {cli.cuit && (
-                      <p className="text-xs text-slate-500 font-mono">
-                        CUIT: {cli.cuit}
-                      </p>
-                    )}
+                  <div className="space-y-2">
+                    <div>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-white/90 text-slate-700 border border-slate-200">
+                        <IconoTipoCobro tipo={cli.tipo_cobro} />
+                        {etiquetaTipoCobro(cli.tipo_cobro)}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <h2 className="text-lg sm:text-xl font-extrabold text-slate-800 leading-snug">
+                        {cli.nombre}
+                      </h2>
+                      {cli.razon_social && cli.razon_social !== cli.nombre && (
+                        <p className="text-xs font-medium text-slate-600 truncate">
+                          {cli.razon_social}
+                        </p>
+                      )}
+                      {cli.cuit && (
+                        <p className="text-xs text-slate-500 font-mono">
+                          CUIT: {cli.cuit}
+                        </p>
+                      )}
+                    </div>
                   </div>
 
                   <div className="pt-2 border-t border-slate-900/5 flex flex-wrap items-center justify-between gap-2">
@@ -633,14 +675,20 @@ export default function ClientesPage() {
       ) : (
         /* PASO 2: Split screen del cliente seleccionado */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* IZQUIERDA: Carnet del cliente + estaciones con ubicación */}
           <div className="lg:col-span-5 space-y-5">
-            <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5">
+            <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
                 <div className="min-w-0">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-sky-700 bg-sky-50 px-2.5 py-0.5 rounded-full">
-                    Cliente
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-sky-700 bg-sky-50 px-2.5 py-0.5 rounded-full">
+                      Cliente
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-sky-50 text-sky-800 border border-sky-200">
+                      <IconoTipoCobro tipo={clienteActivo.tipo_cobro} />
+                      {etiquetaTipoCobro(clienteActivo.tipo_cobro)}
+                    </span>
+                  </div>
+
                   <h2 className="text-lg font-bold text-slate-800 mt-1.5 truncate">
                     {clienteActivo.nombre}
                   </h2>
@@ -875,7 +923,6 @@ export default function ClientesPage() {
 
             {seccionDerecha === "pagos" && (
               <div className="space-y-6">
-                {/* Pagos pendientes */}
                 <div className="space-y-2.5">
                   <h4 className="text-sm font-bold text-amber-800">
                     Pagos pendientes ({pagosPendientes.length})
@@ -916,7 +963,6 @@ export default function ClientesPage() {
                   )}
                 </div>
 
-                {/* Pagos realizados */}
                 <div className="space-y-2.5">
                   <h4 className="text-sm font-bold text-emerald-800">
                     Pagos realizados ({cobrosCliente.length})
@@ -1013,6 +1059,29 @@ export default function ClientesPage() {
                   }
                   className="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Tipo de cobro *
+                </label>
+                <select
+                  required
+                  value={formCliente.tipo_cobro}
+                  onChange={(e) =>
+                    setFormCliente({
+                      ...formCliente,
+                      tipo_cobro: e.target.value,
+                    })
+                  }
+                  className="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
+                >
+                  {TIPOS_COBRO.map((op) => (
+                    <option key={op.value} value={op.value}>
+                      {op.label}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">

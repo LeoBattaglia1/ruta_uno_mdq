@@ -1,0 +1,266 @@
+import pool from "../config/db.js";
+
+export const listarChoferes = async (req, res) => {
+  try {
+    const incluirInactivos = req.query.incluirInactivos === "1";
+    const whereClause = incluirInactivos ? "" : "WHERE ch.activo = 1";
+
+    const [rows] = await pool.query(`
+      SELECT
+        ch.*,
+        cm.patente AS camion_habitual_patente,
+        cm.marca_modelo AS camion_habitual_modelo
+      FROM choferes ch
+      LEFT JOIN camiones cm ON cm.id = ch.camion_habitual_id
+      ${whereClause}
+      ORDER BY ch.apellido, ch.nombre
+    `);
+
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message || "Error al listar choferes" });
+  }
+};
+
+export const obtenerChoferDetalle = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const [[chofer]] = await pool.query(
+      `
+      SELECT
+        ch.*,
+        cm.patente AS camion_habitual_patente,
+        cm.marca_modelo AS camion_habitual_modelo
+      FROM choferes ch
+      LEFT JOIN camiones cm ON cm.id = ch.camion_habitual_id
+      WHERE ch.id = ?
+      `,
+      [id],
+    );
+
+    if (!chofer) {
+      return res.status(404).json({ error: "Chofer no encontrado" });
+    }
+
+    const [novedades] = await pool.query(
+      `
+      SELECT *
+      FROM chofer_novedades
+      WHERE chofer_id = ?
+      ORDER BY fecha DESC, id DESC
+      `,
+      [id],
+    );
+
+    const [viajes] = await pool.query(
+      `
+      SELECT
+        v.*,
+        cl.nombre AS cliente_nombre,
+        cm.patente AS camion_patente
+      FROM viajes v
+      LEFT JOIN clientes cl ON cl.id = v.cliente_id
+      LEFT JOIN camiones cm ON cm.id = v.camion_id
+      WHERE v.chofer_id = ?
+      ORDER BY v.fecha_inicio_viaje DESC, v.id DESC
+      `,
+      [id],
+    );
+
+    res.json({
+      ...chofer,
+      novedades,
+      viajes,
+    });
+  } catch (err) {
+    res
+      .status(500)
+      .json({ error: err.message || "Error al obtener detalle del chofer" });
+  }
+};
+
+export const crearChofer = async (req, res) => {
+  try {
+    const {
+      nombre,
+      apellido,
+      cuil,
+      telefono,
+      mail,
+      fecha_ingreso,
+      vencimiento_licencia,
+      banco,
+      camion_habitual_id,
+      foto_url,
+    } = req.body;
+
+    const fotoFinal = req.file
+      ? `data:${req.file.mimetype};base64,${req.file.buffer.toString("base64")}`
+      : foto_url?.trim() || null;
+
+    const [result] = await pool.query(
+      `
+      INSERT INTO choferes (
+        nombre,
+        apellido,
+        cuil,
+        telefono,
+        mail,
+        fecha_ingreso,
+        vencimiento_licencia,
+        banco,
+        camion_habitual_id,
+        foto_url,
+        activo
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+      `,
+      [
+        nombre?.trim(),
+        apellido?.trim() || null,
+        cuil?.trim() || null,
+        telefono?.trim() || null,
+        mail?.trim() || null,
+        fecha_ingreso || null,
+        vencimiento_licencia || null,
+        banco?.trim() || null,
+        camion_habitual_id ? Number(camion_habitual_id) : null,
+        fotoFinal,
+      ],
+    );
+
+    const [[creado]] = await pool.query("SELECT * FROM choferes WHERE id = ?", [
+      result.insertId,
+    ]);
+    res.status(201).json(creado);
+  } catch (err) {
+    res.status(500).json({ error: err.message || "Error al crear chofer" });
+  }
+};
+
+export const actualizarChofer = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const {
+      nombre,
+      apellido,
+      cuil,
+      telefono,
+      mail,
+      fecha_ingreso,
+      vencimiento_licencia,
+      banco,
+      camion_habitual_id,
+      foto_url,
+    } = req.body;
+
+    const fotoFinal = req.file
+      ? `data:${req.file.mimetype};base64,${req.file.buffer.toString("base64")}`
+      : foto_url?.trim() || null;
+
+    const [result] = await pool.query(
+      `
+      UPDATE choferes
+      SET
+        nombre = ?,
+        apellido = ?,
+        cuil = ?,
+        telefono = ?,
+        mail = ?,
+        fecha_ingreso = ?,
+        vencimiento_licencia = ?,
+        banco = ?,
+        camion_habitual_id = ?,
+        foto_url = ?
+      WHERE id = ?
+      `,
+      [
+        nombre?.trim(),
+        apellido?.trim() || null,
+        cuil?.trim() || null,
+        telefono?.trim() || null,
+        mail?.trim() || null,
+        fecha_ingreso || null,
+        vencimiento_licencia || null,
+        banco?.trim() || null,
+        camion_habitual_id ? Number(camion_habitual_id) : null,
+        fotoFinal,
+        id,
+      ],
+    );
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: "Chofer no encontrado" });
+    }
+
+    const [[actualizado]] = await pool.query(
+      "SELECT * FROM choferes WHERE id = ?",
+      [id],
+    );
+    res.json(actualizado);
+  } catch (err) {
+    res
+      .status(500)
+      .json({ error: err.message || "Error al actualizar chofer" });
+  }
+};
+
+export const cambiarEstadoChofer = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const valorActivo = req.body.activo ? 1 : 0;
+
+    const [result] = await pool.query(
+      "UPDATE choferes SET activo = ? WHERE id = ?",
+      [valorActivo, id],
+    );
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: "Chofer no encontrado" });
+    }
+
+    res.json({ id: Number(id), activo: valorActivo });
+  } catch (err) {
+    res
+      .status(500)
+      .json({ error: err.message || "Error al cambiar estado del chofer" });
+  }
+};
+
+export const crearNovedadChofer = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { fecha, tipo, monto, dias, observaciones } = req.body;
+
+    const [result] = await pool.query(
+      `
+      INSERT INTO chofer_novedades (
+        chofer_id,
+        fecha,
+        tipo,
+        monto,
+        dias,
+        observaciones
+      ) VALUES (?, ?, ?, ?, ?, ?)
+      `,
+      [
+        id,
+        fecha,
+        tipo,
+        monto !== "" && monto != null ? Number(monto) : null,
+        dias !== "" && dias != null ? Number(dias) : null,
+        observaciones?.trim() || null,
+      ],
+    );
+
+    const [[nueva]] = await pool.query(
+      "SELECT * FROM chofer_novedades WHERE id = ?",
+      [result.insertId],
+    );
+    res.status(201).json(nueva);
+  } catch (err) {
+    res
+      .status(500)
+      .json({ error: err.message || "Error al registrar novedad" });
+  }
+};

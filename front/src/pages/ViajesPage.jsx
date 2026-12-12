@@ -13,6 +13,7 @@ import {
   RotateCcw,
   CheckCircle2,
   Check,
+  DollarSign,
 } from "lucide-react";
 import { apiRequest } from "../api/client";
 
@@ -23,14 +24,52 @@ const PRIORIDAD_ESTADO = {
   FINALIZADO: 2,
 };
 
-const PRODUCTOS_SUGERIDOS = [
+const PRODUCTOS_VALIDOS = [
   "SUPER",
   "V-POWER NAFTA",
-  "V-POWER DIESEL",
+  "V- POWER DIESEL",
   "EVOLUX",
-  "GASOIL",
-  "DIESEL 500",
 ];
+
+// Trazado APROXIMADO del cauce del Río Colorado, de oeste a este: [lat, lng].
+// Los puntos marcados "medido" salen de coordenadas publicadas sobre el cauce;
+// los "aprox." están estimados y pueden desviarse algunos km. Para mayor
+// precisión se puede reemplazar este arreglo por el trazado de un GeoJSON
+// oficial (IGN / OpenStreetMap). Debe mantenerse ordenado por longitud creciente.
+const TRAZO_RIO_COLORADO = [
+  [-36.872, -69.76], // medido: nacimiento (confluencia Grande / Barrancas)
+  [-37.35, -68.92], // aprox.: a la altura de Rincón de los Sauces
+  [-37.85, -67.8], // aprox.: entre 25 de Mayo y Catriel
+  [-38.03, -67.7], // aprox.: cabecera del embalse Casa de Piedra
+  [-38.249, -67.197], // medido: aguas abajo de la presa Casa de Piedra
+  [-38.835, -64.98], // medido: confluencia con el canal Curacó
+  [-38.975, -64.09], // aprox.: ciudad de Río Colorado (margen norte)
+  [-39.62, -62.68], // aprox.: cruce de la Ruta 3
+  [-39.715, -62.131], // medido: tramo final antes del delta
+];
+
+function latitudRioColoradoEnLongitud(lng) {
+  const t = TRAZO_RIO_COLORADO;
+  if (lng <= t[0][1]) return t[0][0];
+  if (lng >= t[t.length - 1][1]) return t[t.length - 1][0];
+  for (let i = 1; i < t.length; i++) {
+    const [lat1, lng1] = t[i - 1];
+    const [lat2, lng2] = t[i];
+    if (lng <= lng2) {
+      const f = (lng - lng1) / (lng2 - lng1);
+      return lat1 + f * (lat2 - lat1);
+    }
+  }
+  return t[t.length - 1][0];
+}
+
+// true si el punto queda al sur del Río Colorado (zona fría)
+function estaAlSurDelRioColorado(lat, lng) {
+  const latN = Number(lat);
+  const lngN = Number(lng);
+  if (Number.isNaN(latN) || Number.isNaN(lngN)) return false;
+  return latN < latitudRioColoradoEnLongitud(lngN);
+}
 
 const ESTILO_TARJETA_VIAJE = {
   PROGRAMADO:
@@ -94,12 +133,25 @@ const EMPTY_FORM = {
   camion_id: "",
   chofer_id: "",
   numero_orden: "",
-  cuenta: "",
-  cot: "",
   kilometros_totales: "",
   estado: "PROGRAMADO",
   observaciones: "",
 };
+
+const EMPTY_PAGO = {
+  tipo_cobro: "KILOMETRO",
+  precio_km_ruta: "",
+  precio_km_zona_fria: "",
+  precio_litro: "",
+  precio_metro_cubico: "",
+};
+
+function normalizarTipoCobro(valor) {
+  const upper = String(valor || "KILOMETRO").toUpperCase();
+  if (upper === "LITRO") return "LITRO";
+  if (upper === "METRO_CUBICO") return "METRO_CUBICO";
+  return "KILOMETRO";
+}
 
 function crearItemMovimientoVacio(producto = "", litros = "") {
   return {
@@ -137,6 +189,15 @@ function formatearFecha(f) {
   return d.toLocaleDateString("es-AR");
 }
 
+function formatearMoneda(valor) {
+  const num = Number(valor || 0);
+  return num.toLocaleString("es-AR", {
+    style: "currency",
+    currency: "ARS",
+    maximumFractionDigits: 2,
+  });
+}
+
 function agruparProductos(lista = []) {
   const mapa = new Map();
   for (const item of lista) {
@@ -152,6 +213,39 @@ function agruparProductos(lista = []) {
     producto,
     total,
   }));
+}
+
+function distanciaHaversineKm(coordA, coordB) {
+  if (!coordA || !coordB) return 0;
+  const R = 6371;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(Number(coordB[0]) - Number(coordA[0]));
+  const dLon = toRad(Number(coordB[1]) - Number(coordA[1]));
+  const lat1 = toRad(Number(coordA[0]));
+  const lat2 = toRad(Number(coordB[0]));
+
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
+function calcularKmZonaFriaDeGeometria(geoLatLng = []) {
+  if (!Array.isArray(geoLatLng) || geoLatLng.length < 2) return 0;
+  let kmFrios = 0;
+
+  for (let i = 1; i < geoLatLng.length; i++) {
+    const p1 = geoLatLng[i - 1];
+    const p2 = geoLatLng[i];
+    const latMedia = (Number(p1[0]) + Number(p2[0])) / 2;
+    const lngMedia = (Number(p1[1]) + Number(p2[1])) / 2;
+    if (estaAlSurDelRioColorado(latMedia, lngMedia)) {
+      kmFrios += distanciaHaversineKm(p1, p2);
+    }
+  }
+
+  return Number(kmFrios.toFixed(2));
 }
 
 async function consultarOpcionesTramo(origenCoord, destinoCoord) {
@@ -182,12 +276,14 @@ async function consultarOpcionesTramo(origenCoord, destinoCoord) {
     const geoLatLng = Array.isArray(rt.geometry?.coordinates)
       ? rt.geometry.coordinates.map(([lng, lat]) => [lat, lng])
       : [];
+    const kmZonaFria = calcularKmZonaFriaDeGeometria(geoLatLng);
 
     return {
       indice: idx,
       etiqueta:
         idx === 0 ? `Principal (${km} km)` : `Alternativa ${idx} (${km} km)`,
       km,
+      kmZonaFria,
       duracionMin,
       geoLatLng,
     };
@@ -444,6 +540,19 @@ function MapaTramos({ puntos, tramosConRuta, onSeleccionarRutaTramo }) {
           maxZoom: 18,
         }).addTo(map);
 
+        // Río Colorado (límite de zona fría). Se dibuja primero para que las
+        // rutas y los marcadores queden por encima.
+        L.polyline(TRAZO_RIO_COLORADO, {
+          color: "#0891b2",
+          weight: 4,
+          opacity: 0.85,
+        })
+          .addTo(map)
+          .bindTooltip(
+            "Río Colorado (trazado aproximado) · al sur es zona fría",
+            { sticky: true },
+          );
+
         const paradasCoords = validos.map((p) => [
           Number(p.latitud),
           Number(p.longitud),
@@ -506,9 +615,12 @@ function MapaTramos({ puntos, tramosConRuta, onSeleccionarRutaTramo }) {
                 ? "#7c3aed"
                 : "#059669";
 
+          const enZonaFria = estaAlSurDelRioColorado(p.latitud, p.longitud);
+          const colorBorde = enZonaFria ? "#06b6d4" : "#fff";
+
           const iconoNumerado = L.divIcon({
             className: "custom-route-marker",
-            html: `<div style="background:${colorFondo};color:#fff;width:24px;height:24px;border-radius:9999px;border:2px solid #fff;box-shadow:0 2px 6px rgba(15,23,42,0.35);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;">${numeroPunto}</div>`,
+            html: `<div style="background:${colorFondo};color:#fff;width:24px;height:24px;border-radius:9999px;border:3px solid ${colorBorde};box-shadow:0 2px 6px rgba(15,23,42,0.35);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;">${numeroPunto}</div>`,
             iconSize: [24, 24],
             iconAnchor: [12, 12],
           });
@@ -518,7 +630,13 @@ function MapaTramos({ puntos, tramosConRuta, onSeleccionarRutaTramo }) {
             .bindPopup(
               `<strong>${numeroPunto}. ${p.nombre || "Ubicación"}</strong>${
                 p.localidad ? `<br/>${p.localidad}` : ""
-              }`,
+              }<br/><span style="font-size:11px;font-weight:600;color:${
+                enZonaFria ? "#0e7490" : "#475569"
+              };">${
+                enZonaFria
+                  ? "Zona fría (al sur del Río Colorado)"
+                  : "Ruta general (al norte del Río Colorado)"
+              }</span>`,
             );
         });
 
@@ -553,10 +671,21 @@ function MapaTramos({ puntos, tramosConRuta, onSeleccionarRutaTramo }) {
         ref={containerRef}
         className="relative z-0 w-full h-64 rounded-2xl border border-slate-200 bg-slate-100 overflow-hidden"
       />
-      {puntosConCoords.length === 0 && (
+      {puntosConCoords.length === 0 ? (
         <p className="text-xs text-slate-500">
           Seleccioná ubicaciones con coordenadas para visualizar las rutas en el
           mapa.
+        </p>
+      ) : (
+        <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block w-6 border-t-4 border-cyan-600" />
+            Río Colorado (trazado aproximado, límite de zona fría)
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block w-3 h-3 rounded-full bg-slate-500 border-2 border-cyan-500" />
+            Punto en zona fría (al sur del río)
+          </span>
         </p>
       )}
     </div>
@@ -580,6 +709,14 @@ export default function ViajesPage() {
   const [form, setForm] = useState(EMPTY_FORM);
 
   const [salidaVisitada, setSalidaVisitada] = useState(false);
+  const [salidaEsOtra, setSalidaEsOtra] = useState(false);
+  const [salidaOtra, setSalidaOtra] = useState({
+    nombre: "",
+    direccion: "",
+    localidad: "",
+    latitud: "",
+    longitud: "",
+  });
 
   const [salida, setSalida] = useState({
     ubicacion_id: "",
@@ -597,6 +734,9 @@ export default function ViajesPage() {
   const [rutasPorTramo, setRutasPorTramo] = useState({});
   const [calculandoRuta, setCalculandoRuta] = useState(false);
   const [editandoKmTotales, setEditandoKmTotales] = useState(false);
+  const [kmZonaFriaManual, setKmZonaFriaManual] = useState(null);
+
+  const [pago, setPago] = useState(EMPTY_PAGO);
 
   const [modalPuntoEnProceso, setModalPuntoEnProceso] = useState(null);
   const [guardandoModalPunto, setGuardandoModalPunto] = useState(false);
@@ -711,12 +851,45 @@ export default function ViajesPage() {
     return idsEstacionesCliente.has(Number(ubId));
   };
 
+  const ubicacionSalidaEfectiva = useMemo(() => {
+    if (salidaEsOtra) {
+      const latNum =
+        salidaOtra.latitud !== "" && !Number.isNaN(Number(salidaOtra.latitud))
+          ? Number(salidaOtra.latitud)
+          : null;
+      const lngNum =
+        salidaOtra.longitud !== "" && !Number.isNaN(Number(salidaOtra.longitud))
+          ? Number(salidaOtra.longitud)
+          : null;
+
+      return {
+        id: "OTRA_SALIDA",
+        nombre: salidaOtra.nombre.trim() || "Otra ubicación de salida",
+        direccion: salidaOtra.direccion.trim() || "",
+        localidad: salidaOtra.localidad.trim() || "",
+        latitud: latNum,
+        longitud: lngNum,
+      };
+    }
+
+    return (
+      ubicaciones.find((u) => Number(u.id) === Number(salida.ubicacion_id)) ||
+      null
+    );
+  }, [salidaEsOtra, salidaOtra, ubicaciones, salida.ubicacion_id]);
+
+  const puedeCargarEnSalida = useMemo(
+    () => !salidaEsOtra && esUbicacionPropiaEmpresa(salida.ubicacion_id),
+    [salidaEsOtra, salida.ubicacion_id, idsUbicacionesEmpresa],
+  );
+
   const tieneCargaEnSalida = useMemo(
     () =>
+      puedeCargarEnSalida &&
       (salida.cargas || []).some(
         (c) => String(c.producto || "").trim() && Number(c.litros || 0) > 0,
       ),
-    [salida.cargas],
+    [puedeCargarEnSalida, salida.cargas],
   );
 
   const esSoloSalidaConCargaAutomatica = salidaVisitada && !tieneCargaEnSalida;
@@ -750,11 +923,11 @@ export default function ViajesPage() {
         rol: "SALIDA",
         tipoParada: tipoSalida,
         etiqueta: "Salida",
-        ubicacion_id: salida.ubicacion_id,
-        ubicacion: mapaUbicaciones.get(Number(salida.ubicacion_id)) || null,
+        ubicacion_id: salidaEsOtra ? null : salida.ubicacion_id,
+        ubicacion: ubicacionSalidaEfectiva,
         numero_remito: "",
         observaciones: salida.observaciones || "",
-        cargas: salida.cargas || [],
+        cargas: puedeCargarEnSalida ? salida.cargas || [] : [],
         descargas: [],
       },
     ];
@@ -795,7 +968,12 @@ export default function ViajesPage() {
   }, [
     salidaVisitada,
     tieneCargaEnSalida,
-    salida,
+    salidaEsOtra,
+    salida.ubicacion_id,
+    salida.observaciones,
+    salida.cargas,
+    puedeCargarEnSalida,
+    ubicacionSalidaEfectiva,
     intermediasEfectivas,
     llegada,
     mapaUbicaciones,
@@ -803,13 +981,18 @@ export default function ViajesPage() {
 
   const { mapaCargadoPorProducto, mapaDisponiblePorProducto } = useMemo(() => {
     const cargado = new Map();
-    for (const c of salida.cargas || []) {
-      const prod = String(c.producto || "")
-        .trim()
-        .toUpperCase();
-      const lit = Number(c.litros || 0);
-      if (prod && lit > 0) {
-        cargado.set(prod, Number(((cargado.get(prod) || 0) + lit).toFixed(2)));
+    if (puedeCargarEnSalida) {
+      for (const c of salida.cargas || []) {
+        const prod = String(c.producto || "")
+          .trim()
+          .toUpperCase();
+        const lit = Number(c.litros || 0);
+        if (prod && lit > 0) {
+          cargado.set(
+            prod,
+            Number(((cargado.get(prod) || 0) + lit).toFixed(2)),
+          );
+        }
       }
     }
     for (const p of intermediasEfectivas) {
@@ -856,7 +1039,7 @@ export default function ViajesPage() {
       mapaCargadoPorProducto: cargado,
       mapaDisponiblePorProducto: disponible,
     };
-  }, [salida.cargas, intermediasEfectivas]);
+  }, [puedeCargarEnSalida, salida.cargas, intermediasEfectivas]);
 
   const productosCargadosLista = useMemo(
     () => Array.from(mapaCargadoPorProducto.keys()),
@@ -1018,6 +1201,9 @@ export default function ViajesPage() {
       const opcionActiva =
         info.opciones[info.seleccionadaIdx] || info.opciones[0] || null;
       const kmTramo = opcionActiva ? Number(opcionActiva.km || 0) : 0;
+      const kmZonaFriaTramo = opcionActiva
+        ? Number(opcionActiva.kmZonaFria || 0)
+        : 0;
 
       return {
         ...pt,
@@ -1026,6 +1212,7 @@ export default function ViajesPage() {
         errorRuta: info.error,
         opcionActiva,
         kmTramo,
+        kmZonaFriaTramo,
       };
     });
   }, [paresTramosCoords, rutasPorTramo]);
@@ -1040,13 +1227,37 @@ export default function ViajesPage() {
     [tramosConRuta],
   );
 
+  const sumaKmZonaFriaTramos = useMemo(
+    () =>
+      Number(
+        tramosConRuta
+          .reduce((acc, tr) => acc + Number(tr.kmZonaFriaTramo || 0), 0)
+          .toFixed(2),
+      ),
+    [tramosConRuta],
+  );
+
   const kmTotalesFinales = useMemo(() => {
     if (editandoKmTotales && form.kilometros_totales !== "") {
       const n = Number(form.kilometros_totales);
-      return Number.isNaN(n) ? sumaKmTramos : Number(n.toFixed(2));
+      return Number.isNaN(n) ? sumaKmTramos : Math.max(0, Number(n.toFixed(2)));
     }
     return sumaKmTramos;
   }, [editandoKmTotales, form.kilometros_totales, sumaKmTramos]);
+
+  const kmZonaFriaFinales = useMemo(() => {
+    const base =
+      kmZonaFriaManual !== null
+        ? Number(kmZonaFriaManual)
+        : sumaKmZonaFriaTramos;
+    const validos = Number.isNaN(base) ? 0 : Math.max(0, base);
+    return Number(Math.min(kmTotalesFinales, validos).toFixed(2));
+  }, [kmZonaFriaManual, sumaKmZonaFriaTramos, kmTotalesFinales]);
+
+  const kmRutaGeneralFinales = useMemo(
+    () => Number(Math.max(0, kmTotalesFinales - kmZonaFriaFinales).toFixed(2)),
+    [kmTotalesFinales, kmZonaFriaFinales],
+  );
 
   const resumenCargaTotal = useMemo(() => {
     const todasCargas = puntosSecuencia.flatMap((p) =>
@@ -1054,6 +1265,61 @@ export default function ViajesPage() {
     );
     return agruparProductos(todasCargas);
   }, [puntosSecuencia]);
+
+  const totalLitrosCargados = useMemo(
+    () =>
+      Number(
+        resumenCargaTotal
+          .reduce((acc, item) => acc + Number(item.total || 0), 0)
+          .toFixed(2),
+      ),
+    [resumenCargaTotal],
+  );
+
+  const totalMetrosCubicos = useMemo(
+    () => Number((totalLitrosCargados / 1000).toFixed(3)),
+    [totalLitrosCargados],
+  );
+
+  const clienteSeleccionado = useMemo(
+    () =>
+      clientes.find((c) => Number(c.id) === Number(form.cliente_id)) || null,
+    [clientes, form.cliente_id],
+  );
+
+  useEffect(() => {
+    if (!clienteSeleccionado) return;
+    const tipoCliente = normalizarTipoCobro(clienteSeleccionado.tipo_cobro);
+    setPago((prev) => ({ ...prev, tipo_cobro: tipoCliente }));
+  }, [clienteSeleccionado]);
+
+  const importeEstimadoViaje = useMemo(() => {
+    if (pago.tipo_cobro === "LITRO") {
+      return Number(
+        (totalLitrosCargados * Number(pago.precio_litro || 0)).toFixed(2),
+      );
+    }
+    if (pago.tipo_cobro === "METRO_CUBICO") {
+      return Number(
+        (totalMetrosCubicos * Number(pago.precio_metro_cubico || 0)).toFixed(2),
+      );
+    }
+    const subtotalRuta =
+      kmRutaGeneralFinales * Number(pago.precio_km_ruta || 0);
+    const subtotalFria =
+      kmZonaFriaFinales * Number(pago.precio_km_zona_fria || 0);
+    return Number((subtotalRuta + subtotalFria).toFixed(2));
+  }, [
+    pago.tipo_cobro,
+    pago.precio_litro,
+    pago.precio_metro_cubico,
+    pago.precio_km_ruta,
+    pago.precio_km_zona_fria,
+    totalLitrosCargados,
+    totalMetrosCubicos,
+    kmRutaGeneralFinales,
+    kmZonaFriaFinales,
+  ]);
 
   const pasosTimelineForm = useMemo(
     () =>
@@ -1114,12 +1380,22 @@ export default function ViajesPage() {
     setEditandoId(null);
     setForm({ ...EMPTY_FORM, estado: "PROGRAMADO", kilometros_totales: "0" });
     setSalidaVisitada(false);
+    setSalidaEsOtra(false);
+    setSalidaOtra({
+      nombre: "",
+      direccion: "",
+      localidad: "",
+      latitud: "",
+      longitud: "",
+    });
     setSalida({ ubicacion_id: "", observaciones: "", cargas: [] });
     setIntermedias([]);
     setLlegada({ ubicacion_id: "", observaciones: "" });
     setPuntoAbierto(null);
     setRutasPorTramo({});
     setEditandoKmTotales(false);
+    setKmZonaFriaManual(null);
+    setPago(EMPTY_PAGO);
     setResumenPendiente(null);
     setErrorForm("");
     setVistaFormulario(true);
@@ -1138,8 +1414,6 @@ export default function ViajesPage() {
       camion_id: viaje.camion_id ? String(viaje.camion_id) : "",
       chofer_id: viaje.chofer_id ? String(viaje.chofer_id) : "",
       numero_orden: viaje.numero_orden || "",
-      cuenta: viaje.cuenta || "",
-      cot: viaje.cot || "",
       kilometros_totales:
         viaje.kilometros_totales != null
           ? String(viaje.kilometros_totales)
@@ -1167,6 +1441,14 @@ export default function ViajesPage() {
           litros: cg.litros != null ? String(cg.litros) : "",
         }));
 
+      setSalidaEsOtra(false);
+      setSalidaOtra({
+        nombre: "",
+        direccion: "",
+        localidad: "",
+        latitud: "",
+        longitud: "",
+      });
       setSalida({
         ubicacion_id: primero.ubicacion_id ? String(primero.ubicacion_id) : "",
         observaciones: primero.observaciones || "",
@@ -1235,6 +1517,7 @@ export default function ViajesPage() {
     } else {
       setSalida({ ubicacion_id: "", observaciones: "", cargas: [] });
       setSalidaVisitada(false);
+      setSalidaEsOtra(false);
       setIntermedias([]);
       setLlegada({ ubicacion_id: "", observaciones: "" });
     }
@@ -1242,6 +1525,24 @@ export default function ViajesPage() {
     setPuntoAbierto(null);
     setRutasPorTramo({});
     setEditandoKmTotales(false);
+    setKmZonaFriaManual(
+      viaje.km_zona_fria != null ? Number(viaje.km_zona_fria) : null,
+    );
+    setPago({
+      tipo_cobro: normalizarTipoCobro(viaje.tipo_cobro),
+      precio_km_ruta:
+        viaje.precio_km_ruta != null ? String(viaje.precio_km_ruta) : "",
+      precio_km_zona_fria:
+        viaje.precio_km_zona_fria != null
+          ? String(viaje.precio_km_zona_fria)
+          : "",
+      precio_litro:
+        viaje.precio_litro != null ? String(viaje.precio_litro) : "",
+      precio_metro_cubico:
+        viaje.precio_metro_cubico != null
+          ? String(viaje.precio_metro_cubico)
+          : "",
+    });
     setResumenPendiente(null);
     setErrorForm("");
     setVistaFormulario(true);
@@ -1250,13 +1551,15 @@ export default function ViajesPage() {
   const handleSeleccionarPunto = (num) => {
     if (Number(num) === 1) {
       setSalidaVisitada(true);
-      setSalida((prev) => ({
-        ...prev,
-        cargas:
-          prev.cargas && prev.cargas.length > 0
-            ? prev.cargas
-            : [crearItemMovimientoVacio()],
-      }));
+      if (puedeCargarEnSalida) {
+        setSalida((prev) => ({
+          ...prev,
+          cargas:
+            prev.cargas && prev.cargas.length > 0
+              ? prev.cargas
+              : [crearItemMovimientoVacio()],
+        }));
+      }
     }
     setPuntoAbierto((prev) => (Number(prev) === Number(num) ? null : num));
   };
@@ -1272,8 +1575,24 @@ export default function ViajesPage() {
     }));
   };
 
+  const handleCambioUbicacionSalida = (valor) => {
+    if (valor === "OTRA") {
+      setSalidaEsOtra(true);
+      setSalida((prev) => ({ ...prev, ubicacion_id: "", cargas: [] }));
+      return;
+    }
+
+    setSalidaEsOtra(false);
+    const permiteCarga = esUbicacionPropiaEmpresa(valor);
+    setSalida((prev) => ({
+      ...prev,
+      ubicacion_id: valor,
+      cargas: permiteCarga ? prev.cargas : [],
+    }));
+  };
+
   const handleAgregarCargaSalida = () => {
-    if (!esUbicacionPropiaEmpresa(salida.ubicacion_id)) return;
+    if (!puedeCargarEnSalida) return;
     setSalida((prev) => ({
       ...prev,
       cargas: [...(prev.cargas || []), crearItemMovimientoVacio()],
@@ -1491,8 +1810,14 @@ export default function ViajesPage() {
     e.preventDefault();
     setErrorForm("");
 
-    if (!salida.ubicacion_id || !llegada.ubicacion_id) {
-      setErrorForm("Seleccioná la ubicación de salida y la de llegada");
+    const tieneSalidaValida = salidaEsOtra
+      ? Boolean(salidaOtra.nombre.trim())
+      : Boolean(salida.ubicacion_id);
+
+    if (!tieneSalidaValida || !llegada.ubicacion_id) {
+      setErrorForm(
+        "Seleccioná o completá la ubicación de salida y la de llegada",
+      );
       return;
     }
 
@@ -1526,10 +1851,21 @@ export default function ViajesPage() {
       {
         rol: "SALIDA",
         tipo_parada: tieneCargaEnSalida ? "SALIDA_CARGA" : "SOLO_SALIDA",
-        ubicacion_id: Number(salida.ubicacion_id),
+        ubicacion_id: salidaEsOtra ? null : Number(salida.ubicacion_id),
+        ubicacion_temporal: salidaEsOtra
+          ? {
+              nombre: salidaOtra.nombre.trim(),
+              direccion: salidaOtra.direccion.trim() || null,
+              localidad: salidaOtra.localidad.trim() || null,
+              latitud:
+                salidaOtra.latitud !== "" ? Number(salidaOtra.latitud) : null,
+              longitud:
+                salidaOtra.longitud !== "" ? Number(salidaOtra.longitud) : null,
+            }
+          : null,
         numero_remito: null,
         observaciones: salida.observaciones || null,
-        cargas: salida.cargas || [],
+        cargas: puedeCargarEnSalida ? salida.cargas || [] : [],
         descargas: [],
       },
       ...intermediasValidas.map((p) => {
@@ -1542,6 +1878,7 @@ export default function ViajesPage() {
           rol: "INTERMEDIA",
           tipo_parada: esCarga ? "CARGA" : "DESCARGA",
           ubicacion_id: Number(p.ubicacion_id),
+          ubicacion_temporal: null,
           numero_remito:
             !esCarga && tieneDescargas ? p.numero_remito || null : null,
           observaciones: p.observaciones || null,
@@ -1553,6 +1890,7 @@ export default function ViajesPage() {
         rol: "LLEGADA",
         tipo_parada: "LLEGADA",
         ubicacion_id: Number(llegada.ubicacion_id),
+        ubicacion_temporal: null,
         numero_remito: null,
         observaciones: llegada.observaciones || null,
         cargas: [],
@@ -1563,6 +1901,7 @@ export default function ViajesPage() {
     const recorridoPayload = secuenciaFinal.map((p, idx) => ({
       orden: idx + 1,
       ubicacion_id: p.ubicacion_id,
+      ubicacion_temporal: p.ubicacion_temporal,
       cliente_id: form.cliente_id ? Number(form.cliente_id) : null,
       tipo_parada: p.tipo_parada,
       numero_remito: p.numero_remito,
@@ -1574,7 +1913,12 @@ export default function ViajesPage() {
 
       const cargasLimpias = (p.cargas || [])
         .filter(
-          (c) => String(c.producto || "").trim() && Number(c.litros || 0) > 0,
+          (c) =>
+            PRODUCTOS_VALIDOS.includes(
+              String(c.producto || "")
+                .trim()
+                .toUpperCase(),
+            ) && Number(c.litros || 0) > 0,
         )
         .map((c) => ({
           tramo_index: idx,
@@ -1598,12 +1942,32 @@ export default function ViajesPage() {
     });
 
     const payload = {
-      ...form,
+      fecha_inicio_viaje: form.fecha_inicio_viaje,
+      fecha_fin_viaje: form.fecha_fin_viaje || null,
+      numero_orden: form.numero_orden || null,
+      observaciones: form.observaciones || null,
       estado: editandoId ? form.estado || "PROGRAMADO" : "PROGRAMADO",
       cliente_id: form.cliente_id ? Number(form.cliente_id) : null,
       camion_id: Number(form.camion_id),
       chofer_id: Number(form.chofer_id),
       kilometros_totales: kmTotalesFinales,
+      km_zona_fria: kmZonaFriaFinales,
+      km_ruta_general: kmRutaGeneralFinales,
+      total_litros: totalLitrosCargados,
+      total_metros_cubicos: totalMetrosCubicos,
+      tipo_cobro: pago.tipo_cobro,
+      precio_km_ruta:
+        pago.precio_km_ruta !== "" ? Number(pago.precio_km_ruta) : null,
+      precio_km_zona_fria:
+        pago.precio_km_zona_fria !== ""
+          ? Number(pago.precio_km_zona_fria)
+          : null,
+      precio_litro: pago.precio_litro !== "" ? Number(pago.precio_litro) : null,
+      precio_metro_cubico:
+        pago.precio_metro_cubico !== ""
+          ? Number(pago.precio_metro_cubico)
+          : null,
+      importe_estimado: importeEstimadoViaje,
       recorrido: recorridoPayload,
       cargas: cargasPayload,
     };
@@ -1619,7 +1983,10 @@ export default function ViajesPage() {
     );
 
     const pasosResumen = recorridoPayload.map((r, idx) => {
-      const ub = mapaUbicaciones.get(Number(r.ubicacion_id));
+      const ub =
+        idx === 0 && salidaEsOtra
+          ? ubicacionSalidaEfectiva
+          : mapaUbicaciones.get(Number(r.ubicacion_id));
       const movs = cargasPayload.filter((cp) => cp.tramo_index === idx);
       return {
         numero: r.orden,
@@ -1643,9 +2010,12 @@ export default function ViajesPage() {
           ? `${choferSel.nombre} ${choferSel.apellido || ""}`.trim()
           : "-",
         numeroOrden: form.numero_orden || "-",
-        cuenta: form.cuenta || "-",
-        cot: form.cot || "-",
         kmTotales: kmTotalesFinales,
+        kmZonaFria: kmZonaFriaFinales,
+        kmRutaGeneral: kmRutaGeneralFinales,
+        totalLitros: totalLitrosCargados,
+        totalMetrosCubicos,
+        importeEstimado: importeEstimadoViaje,
         estado: payload.estado,
       },
       pasosResumen,
@@ -1763,10 +2133,6 @@ export default function ViajesPage() {
   };
 
   if (vistaFormulario) {
-    const mostrarAgregarCargaSalida = esUbicacionPropiaEmpresa(
-      salida.ubicacion_id,
-    );
-
     const puntoDetalle =
       puntoAbierto != null
         ? puntosSecuencia.find((p) => Number(p.numero) === Number(puntoAbierto))
@@ -1777,12 +2143,6 @@ export default function ViajesPage() {
 
     return (
       <div className="space-y-6">
-        <datalist id="productos-combustible-list">
-          {PRODUCTOS_SUGERIDOS.map((p) => (
-            <option key={p} value={p} />
-          ))}
-        </datalist>
-
         <div className="flex flex-wrap items-center justify-between gap-3 bg-white rounded-3xl border border-slate-200 px-5 py-4 shadow-xs">
           <div className="flex items-center gap-2.5">
             <Route className="w-5 h-5 text-sky-700" />
@@ -1825,7 +2185,11 @@ export default function ViajesPage() {
           )}
 
           {/* Cabecera */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div
+            className={`grid grid-cols-1 sm:grid-cols-2 gap-3.5 ${
+              editandoId ? "lg:grid-cols-6" : "lg:grid-cols-5"
+            }`}
+          >
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1">
                 Fecha de inicio *
@@ -1903,18 +2267,6 @@ export default function ViajesPage() {
 
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Cuenta
-              </label>
-              <input
-                type="text"
-                value={form.cuenta}
-                onChange={(e) => setForm({ ...form, cuenta: e.target.value })}
-                className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
                 Orden Nº
               </label>
               <input
@@ -1923,18 +2275,6 @@ export default function ViajesPage() {
                 onChange={(e) =>
                   setForm({ ...form, numero_orden: e.target.value })
                 }
-                className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
-                COT
-              </label>
-              <input
-                type="text"
-                value={form.cot}
-                onChange={(e) => setForm({ ...form, cot: e.target.value })}
                 className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-sm"
               />
             </div>
@@ -2000,13 +2340,10 @@ export default function ViajesPage() {
                       Ubicación de salida *
                     </label>
                     <select
-                      required
-                      value={salida.ubicacion_id}
+                      required={!salidaEsOtra}
+                      value={salidaEsOtra ? "OTRA" : salida.ubicacion_id}
                       onChange={(e) =>
-                        setSalida((prev) => ({
-                          ...prev,
-                          ubicacion_id: e.target.value,
-                        }))
+                        handleCambioUbicacionSalida(e.target.value)
                       }
                       className="w-full px-3 py-2 rounded-2xl bg-white border border-amber-300 text-xs sm:text-sm"
                     >
@@ -2018,6 +2355,7 @@ export default function ViajesPage() {
                           {u.localidad ? ` (${u.localidad})` : ""}
                         </option>
                       ))}
+                      <option value="OTRA">Otra (solo para este viaje)</option>
                     </select>
                   </div>
 
@@ -2039,24 +2377,114 @@ export default function ViajesPage() {
                   </div>
                 </div>
 
-                {(mostrarAgregarCargaSalida ||
-                  (salida.cargas || []).length > 0) && (
+                {salidaEsOtra && (
+                  <div className="p-3 rounded-2xl bg-white/90 border border-amber-200 space-y-2.5">
+                    <p className="text-[11px] font-bold text-amber-950">
+                      Nuevo punto de salida para este viaje (no permite carga)
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                          Nombre del punto *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={salidaOtra.nombre}
+                          onChange={(e) =>
+                            setSalidaOtra((prev) => ({
+                              ...prev,
+                              nombre: e.target.value,
+                            }))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                          Dirección
+                        </label>
+                        <input
+                          type="text"
+                          value={salidaOtra.direccion}
+                          onChange={(e) =>
+                            setSalidaOtra((prev) => ({
+                              ...prev,
+                              direccion: e.target.value,
+                            }))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                          Localidad
+                        </label>
+                        <input
+                          type="text"
+                          value={salidaOtra.localidad}
+                          onChange={(e) =>
+                            setSalidaOtra((prev) => ({
+                              ...prev,
+                              localidad: e.target.value,
+                            }))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                          Latitud (opcional)
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          value={salidaOtra.latitud}
+                          onChange={(e) =>
+                            setSalidaOtra((prev) => ({
+                              ...prev,
+                              latitud: e.target.value,
+                            }))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                          Longitud (opcional)
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          value={salidaOtra.longitud}
+                          onChange={(e) =>
+                            setSalidaOtra((prev) => ({
+                              ...prev,
+                              longitud: e.target.value,
+                            }))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {puedeCargarEnSalida && (
                   <div className="pt-2 border-t border-amber-200/90 space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-bold uppercase tracking-wide text-amber-950 flex items-center gap-1">
                         <ArrowUpCircle className="w-3.5 h-3.5 text-amber-700" />
                         Carga ({salida.cargas?.length || 0})
                       </span>
-                      {mostrarAgregarCargaSalida && (
-                        <button
-                          type="button"
-                          onClick={handleAgregarCargaSalida}
-                          className="text-xs font-semibold text-amber-900 hover:text-amber-950 inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          Agregar carga
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={handleAgregarCargaSalida}
+                        className="text-xs font-semibold text-amber-900 hover:text-amber-950 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Agregar carga
+                      </button>
                     </div>
 
                     {(salida.cargas || []).map((cg, cIdx) => (
@@ -2070,9 +2498,7 @@ export default function ViajesPage() {
                               Producto
                             </span>
                           )}
-                          <input
-                            type="text"
-                            list="productos-combustible-list"
+                          <select
                             value={cg.producto}
                             onChange={(e) =>
                               handleActualizarCargaSalida(
@@ -2082,7 +2508,14 @@ export default function ViajesPage() {
                               )
                             }
                             className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
-                          />
+                          >
+                            <option value="">Seleccionar producto...</option>
+                            {PRODUCTOS_VALIDOS.map((prod) => (
+                              <option key={prod} value={prod}>
+                                {prod}
+                              </option>
+                            ))}
+                          </select>
                         </div>
                         <div className="col-span-5">
                           {cIdx === 0 && (
@@ -2131,7 +2564,7 @@ export default function ViajesPage() {
 
                 const ubicacionesYaOcupadasAntes = new Set(
                   [
-                    salida.ubicacion_id,
+                    salidaEsOtra ? null : salida.ubicacion_id,
                     ...intermediasEfectivas
                       .slice(0, idx)
                       .map((item) => item.ubicacion_id),
@@ -2290,9 +2723,7 @@ export default function ViajesPage() {
                                     Producto
                                   </span>
                                 )}
-                                <input
-                                  type="text"
-                                  list="productos-combustible-list"
+                                <select
                                   value={cg.producto}
                                   onChange={(e) =>
                                     handleActualizarCargaIntermedia(
@@ -2303,7 +2734,16 @@ export default function ViajesPage() {
                                     )
                                   }
                                   className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
-                                />
+                                >
+                                  <option value="">
+                                    Seleccionar producto...
+                                  </option>
+                                  {PRODUCTOS_VALIDOS.map((prod) => (
+                                    <option key={prod} value={prod}>
+                                      {prod}
+                                    </option>
+                                  ))}
+                                </select>
                               </div>
                               <div className="col-span-5">
                                 {cIdx === 0 && (
@@ -2483,7 +2923,7 @@ export default function ViajesPage() {
                 );
               })()}
 
-            {/* Desplegable Llegada (puede repetir la de Salida) */}
+            {/* Desplegable Llegada */}
             {puntoDetalle?.rol === "LLEGADA" && (
               <div className="p-4 rounded-2xl bg-violet-50/85 border-2 border-violet-300 space-y-3">
                 <div className="flex items-center justify-between gap-2">
@@ -2566,7 +3006,7 @@ export default function ViajesPage() {
             </div>
           </div>
 
-          {/* Mapa y tramos en vertical con "Desde ... Hasta ..." */}
+          {/* Mapa y tramos en vertical */}
           <div className="space-y-4 pt-2 border-t border-slate-200">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-bold text-slate-800">
@@ -2651,78 +3091,282 @@ export default function ViajesPage() {
               })}
             </div>
 
-            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-4 text-xs">
-              <div className="flex items-center gap-2 font-bold text-slate-900">
-                <span>KM TOTALES:</span>
+            {/* Totales de KM (Total + Zona Fría + Ruta General) y Carga */}
+            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 font-bold text-slate-900">
+                  <span>KM TOTALES:</span>
 
-                {editandoKmTotales ? (
-                  <>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={form.kilometros_totales}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          kilometros_totales: e.target.value,
-                        }))
-                      }
-                      className="w-24 px-2 py-1 rounded-xl bg-white border border-sky-300 text-xs font-mono text-right"
-                    />
+                  {editandoKmTotales ? (
+                    <>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={form.kilometros_totales}
+                        onChange={(e) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            kilometros_totales: e.target.value,
+                          }))
+                        }
+                        className="w-24 px-2 py-1 rounded-xl bg-white border border-sky-300 text-xs font-mono text-right"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditandoKmTotales(false);
+                          setForm((prev) => ({
+                            ...prev,
+                            kilometros_totales: String(sumaKmTramos),
+                          }));
+                        }}
+                        title="Volver a suma automática"
+                        className="p-1 rounded-lg text-slate-600 hover:bg-slate-200/70 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-mono text-sky-800 text-sm">
+                        {kmTotalesFinales} km
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setForm((prev) => ({
+                            ...prev,
+                            kilometros_totales: String(sumaKmTramos),
+                          }));
+                          setEditandoKmTotales(true);
+                        }}
+                        className="px-2.5 py-1 rounded-xl bg-white border border-slate-200 text-[11px] font-semibold text-sky-800 hover:bg-sky-50 cursor-pointer"
+                      >
+                        Modificar
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2.5 py-1 rounded-xl bg-cyan-50 border border-cyan-200 text-cyan-950 font-semibold">
+                    KM Zona Fría:{" "}
+                    <strong className="font-mono">
+                      {kmZonaFriaFinales} km
+                    </strong>
+                  </span>
+                  <span className="px-2.5 py-1 rounded-xl bg-white border border-slate-200 text-slate-800 font-semibold">
+                    KM Ruta General:{" "}
+                    <strong className="font-mono">
+                      {kmRutaGeneralFinales} km
+                    </strong>
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200/80">
+                <div className="flex items-center gap-2">
+                  <label className="font-semibold text-cyan-900">
+                    Ajustar KM Zona Fría (sur Río Colorado):
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max={kmTotalesFinales}
+                    value={
+                      kmZonaFriaManual !== null
+                        ? kmZonaFriaManual
+                        : sumaKmZonaFriaTramos
+                    }
+                    onChange={(e) =>
+                      setKmZonaFriaManual(
+                        e.target.value === "" ? null : e.target.value,
+                      )
+                    }
+                    className="w-24 px-2.5 py-1 rounded-xl bg-white border border-cyan-300 text-xs font-mono text-right"
+                  />
+                  {kmZonaFriaManual !== null && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setEditandoKmTotales(false);
-                        setForm((prev) => ({
-                          ...prev,
-                          kilometros_totales: String(sumaKmTramos),
-                        }));
-                      }}
-                      title="Volver a suma automática"
+                      onClick={() => setKmZonaFriaManual(null)}
+                      title="Restablecer cálculo automático"
                       className="p-1 rounded-lg text-slate-600 hover:bg-slate-200/70 cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                     </button>
-                  </>
-                ) : (
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-bold text-slate-900 mr-1">
+                    TOTAL DE CARGA:
+                  </span>
+                  {resumenCargaTotal.length === 0 ? (
+                    <span className="text-slate-500">Sin carga</span>
+                  ) : (
+                    resumenCargaTotal.map((item) => (
+                      <span
+                        key={item.producto}
+                        className="px-2.5 py-0.5 rounded-xl bg-white border border-sky-200 font-bold text-slate-800"
+                      >
+                        {item.total} L · {item.producto}
+                      </span>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Bloque de Pago / Costo del viaje (debajo de todo) */}
+          <div className="space-y-4 pt-4 border-t border-slate-200">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <DollarSign className="w-4 h-4 text-emerald-700" />
+                <h2 className="text-sm font-bold text-slate-800">
+                  Pago y cálculo del viaje
+                </h2>
+              </div>
+
+              <div className="flex items-center gap-2 text-xs">
+                <label className="font-semibold text-slate-600">
+                  Tipo de cobro:
+                </label>
+                <select
+                  value={pago.tipo_cobro}
+                  onChange={(e) =>
+                    setPago((prev) => ({ ...prev, tipo_cobro: e.target.value }))
+                  }
+                  className="px-3 py-1.5 rounded-xl bg-white border border-slate-300 text-xs font-bold text-slate-800"
+                >
+                  <option value="KILOMETRO">Por kilómetro</option>
+                  <option value="LITRO">Por litro</option>
+                  <option value="METRO_CUBICO">Por metro cúbico</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-emerald-50/45 border border-emerald-200/90 space-y-4 text-xs">
+              <div className="flex flex-wrap items-center gap-3 text-slate-700">
+                <span>
+                  Litros trasladados:{" "}
+                  <strong className="font-mono text-slate-900">
+                    {totalLitrosCargados} L
+                  </strong>
+                </span>
+                <span>·</span>
+                <span>
+                  Metros cúbicos calculados:{" "}
+                  <strong className="font-mono text-slate-900">
+                    {totalMetrosCubicos} m³
+                  </strong>
+                </span>
+                {clienteSeleccionado && (
                   <>
-                    <span className="font-mono text-sky-800">
-                      {kmTotalesFinales} km
+                    <span>·</span>
+                    <span>
+                      Cliente:{" "}
+                      <strong className="text-slate-900">
+                        {clienteSeleccionado.nombre}
+                      </strong>
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setForm((prev) => ({
-                          ...prev,
-                          kilometros_totales: String(sumaKmTramos),
-                        }));
-                        setEditandoKmTotales(true);
-                      }}
-                      className="px-2.5 py-1 rounded-xl bg-white border border-slate-200 text-[11px] font-semibold text-sky-800 hover:bg-sky-50 cursor-pointer"
-                    >
-                      Modificar
-                    </button>
                   </>
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-bold text-slate-900 mr-1">
-                  TOTAL DE CARGA:
+              {pago.tipo_cobro === "KILOMETRO" && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Precio por KM Ruta General ({kmRutaGeneralFinales} km)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={pago.precio_km_ruta}
+                      onChange={(e) =>
+                        setPago((prev) => ({
+                          ...prev,
+                          precio_km_ruta: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-2xl bg-white border border-slate-200 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-cyan-950 mb-1">
+                      Precio por KM Zona Fría ({kmZonaFriaFinales} km)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={pago.precio_km_zona_fria}
+                      onChange={(e) =>
+                        setPago((prev) => ({
+                          ...prev,
+                          precio_km_zona_fria: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-2xl bg-white border border-cyan-300 text-sm"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {pago.tipo_cobro === "LITRO" && (
+                <div className="max-w-sm">
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Precio por litro ({totalLitrosCargados} L)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={pago.precio_litro}
+                    onChange={(e) =>
+                      setPago((prev) => ({
+                        ...prev,
+                        precio_litro: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl bg-white border border-slate-200 text-sm"
+                  />
+                </div>
+              )}
+
+              {pago.tipo_cobro === "METRO_CUBICO" && (
+                <div className="max-w-sm">
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Precio por metro cúbico ({totalMetrosCubicos} m³)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={pago.precio_metro_cubico}
+                    onChange={(e) =>
+                      setPago((prev) => ({
+                        ...prev,
+                        precio_metro_cubico: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl bg-white border border-slate-200 text-sm"
+                  />
+                </div>
+              )}
+
+              <div className="pt-3 border-t border-emerald-200/80 flex items-center justify-between">
+                <span className="font-bold text-slate-800">
+                  TOTAL ESTIMADO DEL VIAJE:
                 </span>
-                {resumenCargaTotal.length === 0 ? (
-                  <span className="text-slate-500">Sin carga</span>
-                ) : (
-                  resumenCargaTotal.map((item) => (
-                    <span
-                      key={item.producto}
-                      className="px-2.5 py-0.5 rounded-xl bg-white border border-sky-200 font-bold text-slate-800"
-                    >
-                      {item.total} L · {item.producto}
-                    </span>
-                  ))
-                )}
+                <span className="text-base sm:text-lg font-extrabold text-emerald-800 font-mono">
+                  {formatearMoneda(importeEstimadoViaje)}
+                </span>
               </div>
             </div>
           </div>
@@ -2774,19 +3418,17 @@ export default function ViajesPage() {
                   </strong>
                 </div>
                 <div>
-                  <span className="text-slate-500 block">
-                    Orden / Cuenta / COT
-                  </span>
-                  <strong className="text-slate-800">
-                    {resumenPendiente.cabecera.numeroOrden} ·{" "}
-                    {resumenPendiente.cabecera.cuenta} ·{" "}
-                    {resumenPendiente.cabecera.cot}
+                  <span className="text-slate-500 block">KM Totales</span>
+                  <strong className="font-mono text-sky-800">
+                    {resumenPendiente.cabecera.kmTotales} km (Fría:{" "}
+                    {resumenPendiente.cabecera.kmZonaFria} · Ruta:{" "}
+                    {resumenPendiente.cabecera.kmRutaGeneral})
                   </strong>
                 </div>
                 <div>
-                  <span className="text-slate-500 block">KM Totales</span>
-                  <strong className="font-mono text-sky-800">
-                    {resumenPendiente.cabecera.kmTotales} km
+                  <span className="text-slate-500 block">Total estimado</span>
+                  <strong className="font-mono text-emerald-800">
+                    {formatearMoneda(resumenPendiente.cabecera.importeEstimado)}
                   </strong>
                 </div>
               </div>
@@ -2909,7 +3551,6 @@ export default function ViajesPage() {
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1.5">
-                    {/* Título bien grande: Fecha + Cliente */}
                     <div className="flex flex-wrap items-center gap-2.5">
                       <h2 className="text-lg sm:text-xl font-extrabold text-slate-900">
                         {tituloPrincipal}
@@ -2927,7 +3568,6 @@ export default function ViajesPage() {
                       </span>
                     </div>
 
-                    {/* Debajo más chico pero bien claro: Chofer y Camión */}
                     <p className="text-xs sm:text-sm font-semibold text-slate-800 flex flex-wrap items-center gap-3">
                       <span>Chofer: {choferTexto}</span>
                       <span>·</span>
@@ -2937,18 +3577,7 @@ export default function ViajesPage() {
                       </span>
                     </p>
 
-                    {/* Por debajo: Cuenta, COT y demás datos */}
                     <p className="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
-                      {v.cuenta && (
-                        <span>
-                          <strong>Cuenta:</strong> {v.cuenta}
-                        </span>
-                      )}
-                      {v.cot && (
-                        <span>
-                          <strong>COT:</strong> {v.cot}
-                        </span>
-                      )}
                       {v.numero_orden && (
                         <span>
                           <strong>Orden Nº:</strong> {v.numero_orden}

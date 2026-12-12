@@ -29,26 +29,6 @@ export const listarClientes = async (_req, res) => {
   res.json(rows);
 };
 
-export const crearCliente = async (req, res) => {
-  const { nombre, razon_social, cuit, telefono, mail } = req.body;
-  const nombreFinal = nombre?.trim() || razon_social?.trim();
-  const razonFinal = razon_social?.trim() || nombre?.trim();
-
-  const [result] = await pool.query(
-    "INSERT INTO clientes (nombre, razon_social, cuit, telefono, mail) VALUES (?, ?, ?, ?, ?)",
-    [nombreFinal, razonFinal, cuit || null, telefono || null, mail || null],
-  );
-  res.status(201).json({
-    id: result.insertId,
-    nombre: nombreFinal,
-    razon_social: razonFinal,
-    cuit: cuit || null,
-    telefono: telefono || null,
-    mail: mail || null,
-    activo: 1,
-  });
-};
-
 export const listarEstacionesCliente = async (_req, res) => {
   const [rows] = await pool.query(`
     SELECT
@@ -182,4 +162,77 @@ export const cambiarEstadoCliente = async (req, res) => {
   }
 
   res.json({ id: Number(id), activo: valorActivo });
+};
+
+const TIPOS_COBRO_VALIDOS = new Set(["KILOMETRO", "LITRO", "METRO_CUBICO"]);
+
+export const crearCliente = async (req, res) => {
+  const { nombre, razon_social, cuit, telefono, mail, tipo_cobro } = req.body;
+
+  const nombreFinal = nombre?.trim() || razon_social?.trim();
+  const razonFinal = razon_social?.trim() || nombre?.trim();
+  const tipoCobroFinal = TIPOS_COBRO_VALIDOS.has(
+    String(tipo_cobro || "").toUpperCase(),
+  )
+    ? String(tipo_cobro).toUpperCase()
+    : "KILOMETRO";
+
+  const [result] = await pool.query(
+    `INSERT INTO clientes
+      (nombre, razon_social, cuit, telefono, mail, tipo_cobro)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [
+      nombreFinal,
+      razonFinal,
+      cuit || null,
+      telefono || null,
+      mail || null,
+      tipoCobroFinal,
+    ],
+  );
+
+  const [[creado]] = await pool.query("SELECT * FROM clientes WHERE id = ?", [
+    result.insertId,
+  ]);
+
+  res.status(201).json(creado);
+};
+
+export const actualizarCliente = async (req, res) => {
+  const { id } = req.params;
+  const { nombre, razon_social, cuit, telefono, mail, tipo_cobro } = req.body;
+
+  const nombreFinal = nombre?.trim() || razon_social?.trim();
+  const razonFinal = razon_social?.trim() || nombre?.trim();
+  const tipoCobroFinal = TIPOS_COBRO_VALIDOS.has(
+    String(tipo_cobro || "").toUpperCase(),
+  )
+    ? String(tipo_cobro).toUpperCase()
+    : "KILOMETRO";
+
+  const [result] = await pool.query(
+    `UPDATE clientes
+     SET nombre = ?, razon_social = ?, cuit = ?, telefono = ?, mail = ?, tipo_cobro = ?
+     WHERE id = ?`,
+    [
+      nombreFinal,
+      razonFinal,
+      cuit || null,
+      telefono || null,
+      mail || null,
+      tipoCobroFinal,
+      id,
+    ],
+  );
+
+  if (result.affectedRows === 0) {
+    return res.status(404).json({ error: "Cliente no encontrado" });
+  }
+
+  const [[actualizado]] = await pool.query(
+    "SELECT * FROM clientes WHERE id = ?",
+    [id],
+  );
+
+  res.json(actualizado);
 };

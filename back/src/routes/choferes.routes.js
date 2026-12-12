@@ -1,0 +1,19 @@
+import { Router } from "express";
+import {
+  listarChoferes,
+  obtenerChoferDetalle,
+  crearChofer,
+  actualizarChofer,
+  cambiarEstadoChofer,
+  crearNovedadChofer,
+} from "../controllers/choferes.controller.js";
+
+const router = Router();
+router.get("/", listarChoferes);
+router.get("/:id", obtenerChoferDetalle);
+router.post("/", crearChofer);
+router.put("/:id", actualizarChofer);
+router.patch("/:id/estado", cambiarEstadoChofer);
+router.post("/:id/novedades", crearNovedadChofer);
+
+export default router;

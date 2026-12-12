@@ -8,6 +8,7 @@ import flotaRoutes from "./routes/flota.routes.js";
 import viajesRoutes from "./routes/viajes.routes.js";
 import finanzasRoutes from "./routes/finanzas.routes.js";
 import { verificarToken } from "./middlewares/auth.middleware.js";
+import choferesRoutes from "./routes/choferes.routes.js";
 
 dotenv.config();
 
@@ -35,6 +36,7 @@ app.use("/api/catalogos", verificarToken, catalogosRoutes);
 app.use("/api/flota", verificarToken, flotaRoutes);
 app.use("/api/viajes", verificarToken, viajesRoutes);
 app.use("/api/finanzas", verificarToken, finanzasRoutes);
+app.use("/api/flota/choferes", choferesRoutes);
 
 app.listen(PORT, () => {
   console.log(`Servidor corriendo en http://localhost:${PORT}`);

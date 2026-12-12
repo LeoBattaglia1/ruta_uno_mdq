@@ -53,6 +53,16 @@ export const obtenerChoferDetalle = async (req, res) => {
       [id],
     );
 
+    const [licencias] = await pool.query(
+      `
+      SELECT *
+      FROM chofer_licencias
+      WHERE choferes_id = ?
+      ORDER BY fecha_inicio DESC, id DESC
+      `,
+      [id],
+    );
+
     const [viajes] = await pool.query(
       `
       SELECT
@@ -71,6 +81,7 @@ export const obtenerChoferDetalle = async (req, res) => {
     res.json({
       ...chofer,
       novedades,
+      licencias,
       viajes,
     });
   } catch (err) {
@@ -262,5 +273,41 @@ export const crearNovedadChofer = async (req, res) => {
     res
       .status(500)
       .json({ error: err.message || "Error al registrar novedad" });
+  }
+};
+
+export const crearLicenciaChofer = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { fecha_inicio, fecha_fin, diagnostico } = req.body;
+
+    if (!fecha_inicio || !String(diagnostico || "").trim()) {
+      return res
+        .status(400)
+        .json({ error: "Completá la fecha de inicio y el diagnóstico" });
+    }
+
+    const [result] = await pool.query(
+      `
+      INSERT INTO chofer_licencias (
+        choferes_id,
+        fecha_inicio,
+        fecha_fin,
+        diagnostico
+      ) VALUES (?, ?, ?, ?)
+      `,
+      [id, fecha_inicio, fecha_fin || null, String(diagnostico).trim()],
+    );
+
+    const [[creada]] = await pool.query(
+      "SELECT * FROM chofer_licencias WHERE id = ?",
+      [result.insertId],
+    );
+
+    res.status(201).json(creada);
+  } catch (err) {
+    res
+      .status(500)
+      .json({ error: err.message || "Error al registrar la licencia" });
   }
 };

@@ -49,7 +49,7 @@ function extraerDireccionCorta(item) {
 
 /**
  * Modal reutilizable para crear o editar ubicaciones (bases, plantas, estaciones, etc.)
- * desde distintos módulos (Configuración, Clientes, etc.).
+ * desde distintos módulos (Configuración, Clientes, Viajes, etc.).
  * Tip: pasale `key` desde el padre (ej. key={ubicacion?.id || "nueva"}) al abrir.
  */
 export default function NuevaUbicacionModal({
@@ -58,10 +58,14 @@ export default function NuevaUbicacionModal({
   onSaved,
   ubicacionInicial = null,
   defaultTipo = "PLANTA_CARGA",
+  esEventual = false,
+  ocultarTipo = false,
+  ocultarCategoria = false,
   tituloPersonalizado = "",
   subtituloPersonalizado = "",
 }) {
   const esEdicion = Boolean(ubicacionInicial?.id);
+  const ocultarSelectorTipo = ocultarTipo || ocultarCategoria;
 
   const [form, setForm] = useState(() =>
     buildInitialForm(ubicacionInicial, defaultTipo),
@@ -178,12 +182,17 @@ export default function NuevaUbicacionModal({
     const direccionFinal =
       form.direccion.trim() || form.busqueda.split(",")?.[0]?.trim() || null;
 
+    const esEventualFinal = Boolean(
+      esEventual || ubicacionInicial?.es_eventual,
+    );
+
     const payload = {
       nombre: form.nombre.trim(),
       direccion: direccionFinal,
       localidad: form.localidad.trim() || null,
       latitud: form.latitud,
       longitud: form.longitud,
+      ...(!esEdicion ? { es_eventual: esEventualFinal ? 1 : 0 } : {}),
     };
 
     try {
@@ -206,6 +215,10 @@ export default function NuevaUbicacionModal({
         localidad: payload.localidad || "",
         latitud: payload.latitud,
         longitud: payload.longitud,
+        es_eventual:
+          data?.es_eventual != null
+            ? Boolean(data.es_eventual)
+            : esEventualFinal,
         activo: ubicacionInicial?.activo ?? 1,
       });
 
@@ -263,7 +276,7 @@ export default function NuevaUbicacionModal({
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div>
+            <div className={ocultarSelectorTipo ? "sm:col-span-2" : ""}>
               <label className="block text-xs font-semibold text-slate-600 mb-1">
                 Nombre del lugar *
               </label>
@@ -277,21 +290,23 @@ export default function NuevaUbicacionModal({
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Tipo de ubicación
-              </label>
-              <select
-                value={form.tipo}
-                onChange={(e) => setForm({ ...form, tipo: e.target.value })}
-                className="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
-              >
-                <option value="BASE">Base operativa</option>
-                <option value="PLANTA_CARGA">Planta de carga</option>
-                <option value="ESTACION">Estación de servicio</option>
-                <option value="OTRO">Otro punto de ruta</option>
-              </select>
-            </div>
+            {!ocultarSelectorTipo && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Tipo de ubicación
+                </label>
+                <select
+                  value={form.tipo}
+                  onChange={(e) => setForm({ ...form, tipo: e.target.value })}
+                  className="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
+                >
+                  <option value="BASE">Base operativa</option>
+                  <option value="PLANTA_CARGA">Planta de carga</option>
+                  <option value="ESTACION">Estación de servicio</option>
+                  <option value="OTRO">Otro punto de ruta</option>
+                </select>
+              </div>
+            )}
 
             <div className="sm:col-span-2 relative">
               <label className="block text-xs font-semibold text-slate-600 mb-1">

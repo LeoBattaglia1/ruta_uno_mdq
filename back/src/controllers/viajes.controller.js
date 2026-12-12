@@ -327,8 +327,6 @@ export const crearViaje = async (req, res) => {
       camion_id,
       chofer_id,
       numero_orden,
-      cuenta,
-      cot,
       kilometros_totales,
       estado,
       observaciones,
@@ -362,12 +360,10 @@ export const crearViaje = async (req, res) => {
         camion_id,
         chofer_id,
         numero_orden,
-        cuenta,
-        cot,
         kilometros_totales,
         estado,
         observaciones
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
       [
         fecha_inicio_viaje,
@@ -376,8 +372,6 @@ export const crearViaje = async (req, res) => {
         Number(camion_id),
         Number(chofer_id),
         numero_orden?.trim() || null,
-        cuenta?.trim() || null,
-        cot?.trim() || null,
         kmCalculados,
         estadoFinal,
         observaciones?.trim() || null,
@@ -421,8 +415,6 @@ export const actualizarViaje = async (req, res) => {
       camion_id,
       chofer_id,
       numero_orden,
-      cuenta,
-      cot,
       kilometros_totales,
       estado,
       observaciones,
@@ -453,8 +445,6 @@ export const actualizarViaje = async (req, res) => {
         camion_id = ?,
         chofer_id = ?,
         numero_orden = ?,
-        cuenta = ?,
-        cot = ?,
         kilometros_totales = ?,
         estado = ?,
         observaciones = ?
@@ -475,8 +465,6 @@ export const actualizarViaje = async (req, res) => {
         numero_orden !== undefined
           ? numero_orden?.trim() || null
           : existente.numero_orden,
-        cuenta !== undefined ? cuenta?.trim() || null : existente.cuenta,
-        cot !== undefined ? cot?.trim() || null : existente.cot,
         kmFinal,
         estadoFinal,
         observaciones !== undefined
@@ -568,5 +556,56 @@ export const eliminarViaje = async (req, res) => {
     res.status(500).json({ error: err.message || "Error al eliminar viaje" });
   } finally {
     conn.release();
+  }
+};
+
+export const actualizarPuntoRecorrido = async (req, res) => {
+  try {
+    const { viajeId, paradaId } = req.params;
+    const { observaciones, numero_remito } = req.body;
+
+    const [[parada]] = await pool.query(
+      "SELECT * FROM viaje_recorrido WHERE id = ? AND viaje_id = ?",
+      [paradaId, viajeId],
+    );
+
+    if (!parada) {
+      return res
+        .status(404)
+        .json({ error: "Punto de recorrido no encontrado" });
+    }
+
+    const obsFinal =
+      observaciones !== undefined
+        ? String(observaciones).trim() || null
+        : parada.observaciones;
+
+    const esDescarga =
+      String(parada.tipo_parada || "").toUpperCase() === "DESCARGA";
+
+    const remitoFinal =
+      esDescarga && numero_remito !== undefined
+        ? String(numero_remito).trim() || null
+        : parada.numero_remito;
+
+    await pool.query(
+      `
+      UPDATE viaje_recorrido
+      SET observaciones = ?, numero_remito = ?
+      WHERE id = ? AND viaje_id = ?
+      `,
+      [obsFinal, remitoFinal, paradaId, viajeId],
+    );
+
+    const [[actualizada]] = await pool.query(
+      "SELECT * FROM viaje_recorrido WHERE id = ?",
+      [paradaId],
+    );
+
+    res.json(actualizada);
+  } catch (err) {
+    res
+      .status(500)
+      .json({ error: err.message || "Error al actualizar el punto del viaje" });
   }
 };

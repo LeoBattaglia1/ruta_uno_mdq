@@ -14,8 +14,10 @@ import {
   CheckCircle2,
   Check,
   DollarSign,
+  MessageSquarePlus,
 } from "lucide-react";
 import { apiRequest } from "../api/client";
+import NuevaUbicacionModal from "../components/NuevaUbicacionModal";
 
 const ESTADOS_VIAJE = ["PROGRAMADO", "EN_PROCESO", "FINALIZADO"];
 const PRIORIDAD_ESTADO = {
@@ -31,45 +33,22 @@ const PRODUCTOS_VALIDOS = [
   "EVOLUX",
 ];
 
-// Trazado APROXIMADO del cauce del Río Colorado, de oeste a este: [lat, lng].
-// Los puntos marcados "medido" salen de coordenadas publicadas sobre el cauce;
-// los "aprox." están estimados y pueden desviarse algunos km. Para mayor
-// precisión se puede reemplazar este arreglo por el trazado de un GeoJSON
-// oficial (IGN / OpenStreetMap). Debe mantenerse ordenado por longitud creciente.
-const TRAZO_RIO_COLORADO = [
-  [-36.872, -69.76], // medido: nacimiento (confluencia Grande / Barrancas)
-  [-37.35, -68.92], // aprox.: a la altura de Rincón de los Sauces
-  [-37.85, -67.8], // aprox.: entre 25 de Mayo y Catriel
-  [-38.03, -67.7], // aprox.: cabecera del embalse Casa de Piedra
-  [-38.249, -67.197], // medido: aguas abajo de la presa Casa de Piedra
-  [-38.835, -64.98], // medido: confluencia con el canal Curacó
-  [-38.975, -64.09], // aprox.: ciudad de Río Colorado (margen norte)
-  [-39.62, -62.68], // aprox.: cruce de la Ruta 3
-  [-39.715, -62.131], // medido: tramo final antes del delta
+// Referencia aproximada del cruce del Río Colorado hacia el sur (zona fría)
+const LATITUD_RIO_COLORADO = -39.85;
+
+// Trazado aproximado del Río Colorado (oeste -> este hacia el Atlántico)
+const TRAZADO_RIO_COLORADO = [
+  [-36.55, -70.05],
+  [-37.1, -69.55],
+  [-37.55, -68.45],
+  [-37.9, -67.35],
+  [-38.45, -66.15],
+  [-38.95, -65.25],
+  [-39.35, -64.45],
+  [-39.85, -64.08],
+  [-39.82, -63.15],
+  [-39.78, -62.25],
 ];
-
-function latitudRioColoradoEnLongitud(lng) {
-  const t = TRAZO_RIO_COLORADO;
-  if (lng <= t[0][1]) return t[0][0];
-  if (lng >= t[t.length - 1][1]) return t[t.length - 1][0];
-  for (let i = 1; i < t.length; i++) {
-    const [lat1, lng1] = t[i - 1];
-    const [lat2, lng2] = t[i];
-    if (lng <= lng2) {
-      const f = (lng - lng1) / (lng2 - lng1);
-      return lat1 + f * (lat2 - lat1);
-    }
-  }
-  return t[t.length - 1][0];
-}
-
-// true si el punto queda al sur del Río Colorado (zona fría)
-function estaAlSurDelRioColorado(lat, lng) {
-  const latN = Number(lat);
-  const lngN = Number(lng);
-  if (Number.isNaN(latN) || Number.isNaN(lngN)) return false;
-  return latN < latitudRioColoradoEnLongitud(lngN);
-}
 
 const ESTILO_TARJETA_VIAJE = {
   PROGRAMADO:
@@ -166,8 +145,9 @@ function crearParadaDescargaVacia() {
     ubicacion_id: "",
     numero_remito: "",
     observaciones: "",
+    mostrarObservacion: false,
     cargas: [],
-    descargas: [],
+    descargas: [crearItemMovimientoVacio()],
   };
 }
 
@@ -177,6 +157,7 @@ function crearParadaCargaAutomaticaVacia() {
     ubicacion_id: "",
     numero_remito: "",
     observaciones: "",
+    mostrarObservacion: false,
     cargas: [crearItemMovimientoVacio()],
     descargas: [],
   };
@@ -239,8 +220,7 @@ function calcularKmZonaFriaDeGeometria(geoLatLng = []) {
     const p1 = geoLatLng[i - 1];
     const p2 = geoLatLng[i];
     const latMedia = (Number(p1[0]) + Number(p2[0])) / 2;
-    const lngMedia = (Number(p1[1]) + Number(p2[1])) / 2;
-    if (estaAlSurDelRioColorado(latMedia, lngMedia)) {
+    if (latMedia < LATITUD_RIO_COLORADO) {
       kmFrios += distanciaHaversineKm(p1, p2);
     }
   }
@@ -540,19 +520,6 @@ function MapaTramos({ puntos, tramosConRuta, onSeleccionarRutaTramo }) {
           maxZoom: 18,
         }).addTo(map);
 
-        // Río Colorado (límite de zona fría). Se dibuja primero para que las
-        // rutas y los marcadores queden por encima.
-        L.polyline(TRAZO_RIO_COLORADO, {
-          color: "#0891b2",
-          weight: 4,
-          opacity: 0.85,
-        })
-          .addTo(map)
-          .bindTooltip(
-            "Río Colorado (trazado aproximado) · al sur es zona fría",
-            { sticky: true },
-          );
-
         const paradasCoords = validos.map((p) => [
           Number(p.latitud),
           Number(p.longitud),
@@ -615,12 +582,14 @@ function MapaTramos({ puntos, tramosConRuta, onSeleccionarRutaTramo }) {
                 ? "#7c3aed"
                 : "#059669";
 
-          const enZonaFria = estaAlSurDelRioColorado(p.latitud, p.longitud);
-          const colorBorde = enZonaFria ? "#06b6d4" : "#fff";
+          const zonaTexto =
+            Number(coord[0]) < LATITUD_RIO_COLORADO
+              ? "Zona fría (sur Río Colorado)"
+              : "Ruta general (norte Río Colorado)";
 
           const iconoNumerado = L.divIcon({
             className: "custom-route-marker",
-            html: `<div style="background:${colorFondo};color:#fff;width:24px;height:24px;border-radius:9999px;border:3px solid ${colorBorde};box-shadow:0 2px 6px rgba(15,23,42,0.35);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;">${numeroPunto}</div>`,
+            html: `<div style="background:${colorFondo};color:#fff;width:24px;height:24px;border-radius:9999px;border:2px solid #fff;box-shadow:0 2px 6px rgba(15,23,42,0.35);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;">${numeroPunto}</div>`,
             iconSize: [24, 24],
             iconAnchor: [12, 12],
           });
@@ -630,20 +599,24 @@ function MapaTramos({ puntos, tramosConRuta, onSeleccionarRutaTramo }) {
             .bindPopup(
               `<strong>${numeroPunto}. ${p.nombre || "Ubicación"}</strong>${
                 p.localidad ? `<br/>${p.localidad}` : ""
-              }<br/><span style="font-size:11px;font-weight:600;color:${
-                enZonaFria ? "#0e7490" : "#475569"
-              };">${
-                enZonaFria
-                  ? "Zona fría (al sur del Río Colorado)"
-                  : "Ruta general (al norte del Río Colorado)"
-              }</span>`,
+              }<br/><span style="color:#0369a1;font-weight:600;">${zonaTexto}</span>`,
             );
+        });
+
+        const lineaRioColorado = L.polyline(TRAZADO_RIO_COLORADO, {
+          color: "#06b6d4",
+          weight: 3.5,
+          opacity: 0.9,
+          dashArray: "7 5",
+        }).addTo(map);
+        lineaRioColorado.bindTooltip("Río Colorado (referencia zona fría)", {
+          sticky: true,
         });
 
         if (boundsTarget && boundsTarget.isValid()) {
           map.fitBounds(boundsTarget.pad(0.15));
         } else if (paradasCoords.length === 1) {
-          map.setView(paradasCoords[0], 11);
+          map.setView(paradasCoords[0], 9);
         }
       })
       .catch(() => {});
@@ -671,23 +644,19 @@ function MapaTramos({ puntos, tramosConRuta, onSeleccionarRutaTramo }) {
         ref={containerRef}
         className="relative z-0 w-full h-64 rounded-2xl border border-slate-200 bg-slate-100 overflow-hidden"
       />
-      {puntosConCoords.length === 0 ? (
-        <p className="text-xs text-slate-500">
-          Seleccioná ubicaciones con coordenadas para visualizar las rutas en el
-          mapa.
-        </p>
-      ) : (
-        <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block w-6 border-t-4 border-cyan-600" />
-            Río Colorado (trazado aproximado, límite de zona fría)
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+        {puntosConCoords.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            Seleccioná ubicaciones con coordenadas para visualizar las rutas en
+            el mapa.
+          </p>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 font-medium text-cyan-900">
+            <span className="w-4 h-0.5 border-t-2 border-dashed border-cyan-500 inline-block" />
+            Río Colorado (sur = Zona Fría · norte = Ruta General)
           </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block w-3 h-3 rounded-full bg-slate-500 border-2 border-cyan-500" />
-            Punto en zona fría (al sur del río)
-          </span>
-        </p>
-      )}
+        )}
+      </div>
     </div>
   );
 }
@@ -709,24 +678,19 @@ export default function ViajesPage() {
   const [form, setForm] = useState(EMPTY_FORM);
 
   const [salidaVisitada, setSalidaVisitada] = useState(false);
-  const [salidaEsOtra, setSalidaEsOtra] = useState(false);
-  const [salidaOtra, setSalidaOtra] = useState({
-    nombre: "",
-    direccion: "",
-    localidad: "",
-    latitud: "",
-    longitud: "",
-  });
+  const [modalOtraSalidaOpen, setModalOtraSalidaOpen] = useState(false);
 
   const [salida, setSalida] = useState({
     ubicacion_id: "",
     observaciones: "",
+    mostrarObservacion: false,
     cargas: [],
   });
   const [intermedias, setIntermedias] = useState([]);
   const [llegada, setLlegada] = useState({
     ubicacion_id: "",
     observaciones: "",
+    mostrarObservacion: false,
   });
 
   const [puntoAbierto, setPuntoAbierto] = useState(null);
@@ -807,8 +771,12 @@ export default function ViajesPage() {
     const idsEstaciones = new Set(
       estacionesCliente.map((ec) => Number(ec.ubicacion_id)),
     );
-    const propias = ubicaciones.filter((u) => !idsEstaciones.has(Number(u.id)));
-    return propias.length > 0 ? propias : ubicaciones;
+    const propias = ubicaciones.filter(
+      (u) => !idsEstaciones.has(Number(u.id)) && !u.es_eventual,
+    );
+    return propias.length > 0
+      ? propias
+      : ubicaciones.filter((u) => !u.es_eventual);
   }, [ubicaciones, estacionesCliente]);
 
   const estacionesDelCliente = useMemo(() => {
@@ -851,36 +819,16 @@ export default function ViajesPage() {
     return idsEstacionesCliente.has(Number(ubId));
   };
 
-  const ubicacionSalidaEfectiva = useMemo(() => {
-    if (salidaEsOtra) {
-      const latNum =
-        salidaOtra.latitud !== "" && !Number.isNaN(Number(salidaOtra.latitud))
-          ? Number(salidaOtra.latitud)
-          : null;
-      const lngNum =
-        salidaOtra.longitud !== "" && !Number.isNaN(Number(salidaOtra.longitud))
-          ? Number(salidaOtra.longitud)
-          : null;
-
-      return {
-        id: "OTRA_SALIDA",
-        nombre: salidaOtra.nombre.trim() || "Otra ubicación de salida",
-        direccion: salidaOtra.direccion.trim() || "",
-        localidad: salidaOtra.localidad.trim() || "",
-        latitud: latNum,
-        longitud: lngNum,
-      };
-    }
-
-    return (
+  const ubicacionSalidaEfectiva = useMemo(
+    () =>
       ubicaciones.find((u) => Number(u.id) === Number(salida.ubicacion_id)) ||
-      null
-    );
-  }, [salidaEsOtra, salidaOtra, ubicaciones, salida.ubicacion_id]);
+      null,
+    [ubicaciones, salida.ubicacion_id],
+  );
 
   const puedeCargarEnSalida = useMemo(
-    () => !salidaEsOtra && esUbicacionPropiaEmpresa(salida.ubicacion_id),
-    [salidaEsOtra, salida.ubicacion_id, idsUbicacionesEmpresa],
+    () => esUbicacionPropiaEmpresa(salida.ubicacion_id),
+    [salida.ubicacion_id, idsUbicacionesEmpresa],
   );
 
   const tieneCargaEnSalida = useMemo(
@@ -923,7 +871,7 @@ export default function ViajesPage() {
         rol: "SALIDA",
         tipoParada: tipoSalida,
         etiqueta: "Salida",
-        ubicacion_id: salidaEsOtra ? null : salida.ubicacion_id,
+        ubicacion_id: salida.ubicacion_id,
         ubicacion: ubicacionSalidaEfectiva,
         numero_remito: "",
         observaciones: salida.observaciones || "",
@@ -968,7 +916,6 @@ export default function ViajesPage() {
   }, [
     salidaVisitada,
     tieneCargaEnSalida,
-    salidaEsOtra,
     salida.ubicacion_id,
     salida.observaciones,
     salida.cargas,
@@ -1380,17 +1327,19 @@ export default function ViajesPage() {
     setEditandoId(null);
     setForm({ ...EMPTY_FORM, estado: "PROGRAMADO", kilometros_totales: "0" });
     setSalidaVisitada(false);
-    setSalidaEsOtra(false);
-    setSalidaOtra({
-      nombre: "",
-      direccion: "",
-      localidad: "",
-      latitud: "",
-      longitud: "",
+    setModalOtraSalidaOpen(false);
+    setSalida({
+      ubicacion_id: "",
+      observaciones: "",
+      mostrarObservacion: false,
+      cargas: [],
     });
-    setSalida({ ubicacion_id: "", observaciones: "", cargas: [] });
     setIntermedias([]);
-    setLlegada({ ubicacion_id: "", observaciones: "" });
+    setLlegada({
+      ubicacion_id: "",
+      observaciones: "",
+      mostrarObservacion: false,
+    });
     setPuntoAbierto(null);
     setRutasPorTramo({});
     setEditandoKmTotales(false);
@@ -1441,17 +1390,11 @@ export default function ViajesPage() {
           litros: cg.litros != null ? String(cg.litros) : "",
         }));
 
-      setSalidaEsOtra(false);
-      setSalidaOtra({
-        nombre: "",
-        direccion: "",
-        localidad: "",
-        latitud: "",
-        longitud: "",
-      });
+      setModalOtraSalidaOpen(false);
       setSalida({
         ubicacion_id: primero.ubicacion_id ? String(primero.ubicacion_id) : "",
         observaciones: primero.observaciones || "",
+        mostrarObservacion: Boolean(primero.observaciones),
         cargas: cargasPrimero,
       });
       setSalidaVisitada(true);
@@ -1464,23 +1407,30 @@ export default function ViajesPage() {
         const esCarga = String(r.tipo_parada || "").toUpperCase() === "CARGA";
 
         if (tieneTipoExplicito) {
+          const cargasList = items
+            .filter((it) => String(it.tipo).toUpperCase() === "CARGA")
+            .map((it) => ({
+              producto: it.producto || "",
+              litros: it.litros != null ? String(it.litros) : "",
+            }));
+          const descargasList = items
+            .filter((it) => String(it.tipo).toUpperCase() === "DESCARGA")
+            .map((it) => ({
+              producto: it.producto || "",
+              litros: it.litros != null ? String(it.litros) : "",
+            }));
+
           return {
             esCargaAutomatica: esCarga,
             ubicacion_id: r.ubicacion_id ? String(r.ubicacion_id) : "",
             numero_remito: r.numero_remito || "",
             observaciones: r.observaciones || "",
-            cargas: items
-              .filter((it) => String(it.tipo).toUpperCase() === "CARGA")
-              .map((it) => ({
-                producto: it.producto || "",
-                litros: it.litros != null ? String(it.litros) : "",
-              })),
-            descargas: items
-              .filter((it) => String(it.tipo).toUpperCase() === "DESCARGA")
-              .map((it) => ({
-                producto: it.producto || "",
-                litros: it.litros != null ? String(it.litros) : "",
-              })),
+            mostrarObservacion: Boolean(r.observaciones),
+            cargas: cargasList,
+            descargas:
+              !esCarga && descargasList.length === 0
+                ? [crearItemMovimientoVacio()]
+                : descargasList,
           };
         }
 
@@ -1488,23 +1438,29 @@ export default function ViajesPage() {
           String(r.tipo_parada || "").toUpperCase() === "DESCARGA" ||
           Boolean(r.numero_remito);
 
+        const descargasMapped = esDescarga
+          ? items.map((it) => ({
+              producto: it.producto || "",
+              litros: it.litros != null ? String(it.litros) : "",
+            }))
+          : [];
+
         return {
           esCargaAutomatica: esCarga && !esDescarga,
           ubicacion_id: r.ubicacion_id ? String(r.ubicacion_id) : "",
           numero_remito: r.numero_remito || "",
           observaciones: r.observaciones || "",
+          mostrarObservacion: Boolean(r.observaciones),
           cargas: esDescarga
             ? []
             : items.map((it) => ({
                 producto: it.producto || "",
                 litros: it.litros != null ? String(it.litros) : "",
               })),
-          descargas: esDescarga
-            ? items.map((it) => ({
-                producto: it.producto || "",
-                litros: it.litros != null ? String(it.litros) : "",
-              }))
-            : [],
+          descargas:
+            esDescarga && descargasMapped.length === 0
+              ? [crearItemMovimientoVacio()]
+              : descargasMapped,
         };
       });
 
@@ -1513,13 +1469,23 @@ export default function ViajesPage() {
       setLlegada({
         ubicacion_id: ultimo.ubicacion_id ? String(ultimo.ubicacion_id) : "",
         observaciones: ultimo.observaciones || "",
+        mostrarObservacion: Boolean(ultimo.observaciones),
       });
     } else {
-      setSalida({ ubicacion_id: "", observaciones: "", cargas: [] });
+      setSalida({
+        ubicacion_id: "",
+        observaciones: "",
+        mostrarObservacion: false,
+        cargas: [],
+      });
       setSalidaVisitada(false);
-      setSalidaEsOtra(false);
+      setModalOtraSalidaOpen(false);
       setIntermedias([]);
-      setLlegada({ ubicacion_id: "", observaciones: "" });
+      setLlegada({
+        ubicacion_id: "",
+        observaciones: "",
+        mostrarObservacion: false,
+      });
     }
 
     setPuntoAbierto(null);
@@ -1577,18 +1543,38 @@ export default function ViajesPage() {
 
   const handleCambioUbicacionSalida = (valor) => {
     if (valor === "OTRA") {
-      setSalidaEsOtra(true);
-      setSalida((prev) => ({ ...prev, ubicacion_id: "", cargas: [] }));
+      setModalOtraSalidaOpen(true);
       return;
     }
 
-    setSalidaEsOtra(false);
     const permiteCarga = esUbicacionPropiaEmpresa(valor);
     setSalida((prev) => ({
       ...prev,
       ubicacion_id: valor,
       cargas: permiteCarga ? prev.cargas : [],
     }));
+  };
+
+  const handleNuevaUbicacionSalidaGuardada = async (ubicacionCreada) => {
+    if (ubicacionCreada?.id) {
+      const nuevaConFlag = { ...ubicacionCreada, es_eventual: true };
+      setUbicaciones((prev) => {
+        const existe = prev.some(
+          (u) => Number(u.id) === Number(ubicacionCreada.id),
+        );
+        return existe
+          ? prev.map((u) =>
+              Number(u.id) === Number(ubicacionCreada.id) ? nuevaConFlag : u,
+            )
+          : [...prev, nuevaConFlag];
+      });
+      setSalida((prev) => ({
+        ...prev,
+        ubicacion_id: String(ubicacionCreada.id),
+        cargas: [],
+      }));
+    }
+    setModalOtraSalidaOpen(false);
   };
 
   const handleAgregarCargaSalida = () => {
@@ -1616,7 +1602,18 @@ export default function ViajesPage() {
   };
 
   const handleAgregarParadaDescarga = () => {
-    const nuevaDescarga = crearParadaDescargaVacia();
+    const candidato = productosCargadosLista.find(
+      (prod) => (mapaDisponiblePorProducto.get(prod) || 0) > 0,
+    );
+    const prodInicial = candidato || productosCargadosLista[0] || "";
+    const dispInicial = prodInicial
+      ? mapaDisponiblePorProducto.get(prodInicial) || ""
+      : "";
+
+    const nuevaDescarga = {
+      ...crearParadaDescargaVacia(),
+      descargas: [crearItemMovimientoVacio(prodInicial, dispInicial)],
+    };
     const listaActual = [...intermediasEfectivas, nuevaDescarga];
     setIntermedias(listaActual);
     setPuntoAbierto(listaActual.length + 1);
@@ -1677,13 +1674,6 @@ export default function ViajesPage() {
   };
 
   const handleAgregarDescargaIntermedia = (pIdx) => {
-    const parada = intermediasEfectivas[pIdx];
-    if (
-      !hayCargaValidaRegistrada ||
-      !esEstacionDeCliente(parada?.ubicacion_id)
-    ) {
-      return;
-    }
     const candidato = productosCargadosLista.find(
       (prod) => (mapaDisponiblePorProducto.get(prod) || 0) > 0,
     );
@@ -1810,14 +1800,13 @@ export default function ViajesPage() {
     e.preventDefault();
     setErrorForm("");
 
-    const tieneSalidaValida = salidaEsOtra
-      ? Boolean(salidaOtra.nombre.trim())
-      : Boolean(salida.ubicacion_id);
+    if (!form.fecha_inicio_viaje || !form.chofer_id || !form.camion_id) {
+      setErrorForm("Completá fecha de inicio, chofer y camión");
+      return;
+    }
 
-    if (!tieneSalidaValida || !llegada.ubicacion_id) {
-      setErrorForm(
-        "Seleccioná o completá la ubicación de salida y la de llegada",
-      );
+    if (!salida.ubicacion_id || !llegada.ubicacion_id) {
+      setErrorForm("Seleccioná la ubicación de salida y la de llegada");
       return;
     }
 
@@ -1851,18 +1840,7 @@ export default function ViajesPage() {
       {
         rol: "SALIDA",
         tipo_parada: tieneCargaEnSalida ? "SALIDA_CARGA" : "SOLO_SALIDA",
-        ubicacion_id: salidaEsOtra ? null : Number(salida.ubicacion_id),
-        ubicacion_temporal: salidaEsOtra
-          ? {
-              nombre: salidaOtra.nombre.trim(),
-              direccion: salidaOtra.direccion.trim() || null,
-              localidad: salidaOtra.localidad.trim() || null,
-              latitud:
-                salidaOtra.latitud !== "" ? Number(salidaOtra.latitud) : null,
-              longitud:
-                salidaOtra.longitud !== "" ? Number(salidaOtra.longitud) : null,
-            }
-          : null,
+        ubicacion_id: Number(salida.ubicacion_id),
         numero_remito: null,
         observaciones: salida.observaciones || null,
         cargas: puedeCargarEnSalida ? salida.cargas || [] : [],
@@ -1878,7 +1856,6 @@ export default function ViajesPage() {
           rol: "INTERMEDIA",
           tipo_parada: esCarga ? "CARGA" : "DESCARGA",
           ubicacion_id: Number(p.ubicacion_id),
-          ubicacion_temporal: null,
           numero_remito:
             !esCarga && tieneDescargas ? p.numero_remito || null : null,
           observaciones: p.observaciones || null,
@@ -1890,7 +1867,6 @@ export default function ViajesPage() {
         rol: "LLEGADA",
         tipo_parada: "LLEGADA",
         ubicacion_id: Number(llegada.ubicacion_id),
-        ubicacion_temporal: null,
         numero_remito: null,
         observaciones: llegada.observaciones || null,
         cargas: [],
@@ -1901,7 +1877,6 @@ export default function ViajesPage() {
     const recorridoPayload = secuenciaFinal.map((p, idx) => ({
       orden: idx + 1,
       ubicacion_id: p.ubicacion_id,
-      ubicacion_temporal: p.ubicacion_temporal,
       cliente_id: form.cliente_id ? Number(form.cliente_id) : null,
       tipo_parada: p.tipo_parada,
       numero_remito: p.numero_remito,
@@ -1983,10 +1958,7 @@ export default function ViajesPage() {
     );
 
     const pasosResumen = recorridoPayload.map((r, idx) => {
-      const ub =
-        idx === 0 && salidaEsOtra
-          ? ubicacionSalidaEfectiva
-          : mapaUbicaciones.get(Number(r.ubicacion_id));
+      const ub = mapaUbicaciones.get(Number(r.ubicacion_id));
       const movs = cargasPayload.filter((cp) => cp.tramo_index === idx);
       return {
         numero: r.orden,
@@ -2067,9 +2039,8 @@ export default function ViajesPage() {
   };
 
   const abrirModalPuntoEnProceso = (viaje, parada, idx) => {
-    const esDescarga =
-      String(parada.tipo_parada || "").toUpperCase() === "DESCARGA";
-    const yaTieneRemito = Boolean(parada.numero_remito);
+    const tipo = String(parada.tipo_parada || "").toUpperCase();
+    const esDescarga = tipo === "DESCARGA";
 
     setModalPuntoEnProceso({
       viajeId: viaje.id,
@@ -2077,9 +2048,9 @@ export default function ViajesPage() {
       numero: idx + 1,
       titulo: parada.ubicacion_nombre || `Ubicación #${parada.ubicacion_id}`,
       esDescarga,
-      puedeIngresarRemito: esDescarga && !yaTieneRemito,
       observaciones: parada.observaciones || "",
       numero_remito: parada.numero_remito || "",
+      errorModal: "",
     });
   };
 
@@ -2088,18 +2059,25 @@ export default function ViajesPage() {
     if (!modalPuntoEnProceso) return;
 
     setGuardandoModalPunto(true);
+    setModalPuntoEnProceso((prev) => ({ ...prev, errorModal: "" }));
+
     try {
+      const obsLimpia = String(modalPuntoEnProceso.observaciones || "").trim();
+      const remitoLimpio = String(
+        modalPuntoEnProceso.numero_remito || "",
+      ).trim();
+
       const payload = {
-        observaciones: modalPuntoEnProceso.observaciones,
-        ...(modalPuntoEnProceso.puedeIngresarRemito
-          ? { numero_remito: modalPuntoEnProceso.numero_remito || null }
+        observaciones: obsLimpia || null,
+        ...(modalPuntoEnProceso.esDescarga
+          ? { numero_remito: remitoLimpio || null }
           : {}),
       };
 
-      await apiRequest(
+      const actualizada = await apiRequest(
         `/viajes/${modalPuntoEnProceso.viajeId}/recorrido/${modalPuntoEnProceso.paradaId}`,
         {
-          method: "PATCH",
+          method: "PUT",
           body: JSON.stringify(payload),
         },
       );
@@ -2113,10 +2091,18 @@ export default function ViajesPage() {
               Number(r.id) === Number(modalPuntoEnProceso.paradaId)
                 ? {
                     ...r,
-                    observaciones: modalPuntoEnProceso.observaciones,
-                    numero_remito: modalPuntoEnProceso.puedeIngresarRemito
-                      ? modalPuntoEnProceso.numero_remito || null
-                      : r.numero_remito,
+                    observaciones:
+                      actualizada && "observaciones" in actualizada
+                        ? actualizada.observaciones
+                        : payload.observaciones,
+                    ...(modalPuntoEnProceso.esDescarga
+                      ? {
+                          numero_remito:
+                            actualizada && "numero_remito" in actualizada
+                              ? actualizada.numero_remito
+                              : payload.numero_remito,
+                        }
+                      : {}),
                   }
                 : r,
             ),
@@ -2126,7 +2112,10 @@ export default function ViajesPage() {
 
       setModalPuntoEnProceso(null);
     } catch (err) {
-      setError(err.message || "No se pudo guardar los datos del punto");
+      setModalPuntoEnProceso((prev) => ({
+        ...prev,
+        errorModal: err.message || "No se pudieron guardar los datos del punto",
+      }));
     } finally {
       setGuardandoModalPunto(false);
     }
@@ -2184,69 +2173,24 @@ export default function ViajesPage() {
             </div>
           )}
 
-          {/* Cabecera */}
-          <div
-            className={`grid grid-cols-1 sm:grid-cols-2 gap-3.5 ${
-              editandoId ? "lg:grid-cols-6" : "lg:grid-cols-5"
-            }`}
-          >
+          {/* 5 campos en el mismo renglón en xl, orden: Fecha -> Cliente -> Orden -> Chofer -> Camión */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2.5">
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                 Fecha de inicio *
               </label>
               <input
                 type="date"
-                required
                 value={form.fecha_inicio_viaje}
                 onChange={(e) =>
                   setForm({ ...form, fecha_inicio_viaje: e.target.value })
                 }
-                className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-sm"
+                className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Chofer *
-              </label>
-              <select
-                required
-                value={form.chofer_id}
-                onChange={(e) => handleChoferChange(e.target.value)}
-                className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-sm bg-white"
-              >
-                <option value="">Seleccionar...</option>
-                {choferes.map((ch) => (
-                  <option key={ch.id} value={ch.id}>
-                    {ch.nombre} {ch.apellido || ""}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Camión *
-              </label>
-              <select
-                required
-                value={form.camion_id}
-                onChange={(e) =>
-                  setForm({ ...form, camion_id: e.target.value })
-                }
-                className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-sm bg-white"
-              >
-                <option value="">Seleccionar...</option>
-                {camiones.map((cm) => (
-                  <option key={cm.id} value={cm.id}>
-                    {cm.patente} {cm.marca_modelo ? `· ${cm.marca_modelo}` : ""}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                 Cliente
               </label>
               <select
@@ -2254,7 +2198,7 @@ export default function ViajesPage() {
                 onChange={(e) =>
                   setForm({ ...form, cliente_id: e.target.value })
                 }
-                className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-sm bg-white"
+                className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs bg-white"
               >
                 <option value="">Seleccionar...</option>
                 {clientes.map((c) => (
@@ -2266,7 +2210,7 @@ export default function ViajesPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                 Orden Nº
               </label>
               <input
@@ -2275,29 +2219,67 @@ export default function ViajesPage() {
                 onChange={(e) =>
                   setForm({ ...form, numero_orden: e.target.value })
                 }
-                className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-sm"
+                className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs"
               />
             </div>
 
-            {editandoId && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Estado
-                </label>
-                <select
-                  value={form.estado}
-                  onChange={(e) => setForm({ ...form, estado: e.target.value })}
-                  className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-sm bg-white"
-                >
-                  {ESTADOS_VIAJE.map((st) => (
-                    <option key={st} value={st}>
-                      {st.replace("_", " ")}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                Chofer *
+              </label>
+              <select
+                value={form.chofer_id}
+                onChange={(e) => handleChoferChange(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs bg-white"
+              >
+                <option value="">Seleccionar...</option>
+                {choferes.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.nombre} {ch.apellido || ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                Camión *
+              </label>
+              <select
+                value={form.camion_id}
+                onChange={(e) =>
+                  setForm({ ...form, camion_id: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs bg-white"
+              >
+                <option value="">Seleccionar...</option>
+                {camiones.map((cm) => (
+                  <option key={cm.id} value={cm.id}>
+                    {cm.patente} {cm.marca_modelo ? `· ${cm.marca_modelo}` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
+
+          {editandoId && (
+            <div className="max-w-xs">
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                Estado
+              </label>
+              <select
+                value={form.estado}
+                onChange={(e) => setForm({ ...form, estado: e.target.value })}
+                className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs bg-white"
+              >
+                {ESTADOS_VIAJE.map((st) => (
+                  <option key={st} value={st}>
+                    {st.replace("_", " ")}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Recorrido horizontal + Desplegable + Botón Agregar parada */}
           <div className="space-y-4 rounded-2xl bg-slate-50/70 border border-slate-200 p-4">
@@ -2324,14 +2306,31 @@ export default function ViajesPage() {
                   <span className="text-xs font-extrabold uppercase tracking-wide text-amber-900">
                     Punto #1 · Salida
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setPuntoAbierto(null)}
-                    className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    OK
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {!salida.mostrarObservacion && !salida.observaciones && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSalida((prev) => ({
+                            ...prev,
+                            mostrarObservacion: true,
+                          }))
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white border border-amber-300 text-amber-900 hover:bg-amber-100/70 text-[11px] font-semibold cursor-pointer"
+                      >
+                        <MessageSquarePlus className="w-3 h-3" />
+                        Agregar observación
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setPuntoAbierto(null)}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      OK
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2340,8 +2339,7 @@ export default function ViajesPage() {
                       Ubicación de salida *
                     </label>
                     <select
-                      required={!salidaEsOtra}
-                      value={salidaEsOtra ? "OTRA" : salida.ubicacion_id}
+                      value={salida.ubicacion_id}
                       onChange={(e) =>
                         handleCambioUbicacionSalida(e.target.value)
                       }
@@ -2355,120 +2353,49 @@ export default function ViajesPage() {
                           {u.localidad ? ` (${u.localidad})` : ""}
                         </option>
                       ))}
-                      <option value="OTRA">Otra (solo para este viaje)</option>
+                      {ubicacionSalidaEfectiva?.es_eventual && (
+                        <option value={ubicacionSalidaEfectiva.id}>
+                          {ubicacionSalidaEfectiva.nombre} (eventual)
+                        </option>
+                      )}
+                      <option value="OTRA">Otra ubicación...</option>
                     </select>
                   </div>
 
-                  <div>
-                    <label className="block text-[11px] font-semibold text-amber-900 mb-0.5">
-                      Observación
-                    </label>
-                    <input
-                      type="text"
-                      value={salida.observaciones}
-                      onChange={(e) =>
-                        setSalida((prev) => ({
-                          ...prev,
-                          observaciones: e.target.value,
-                        }))
-                      }
-                      className="w-full px-3 py-2 rounded-2xl bg-white border border-amber-200 text-xs sm:text-sm"
-                    />
-                  </div>
-                </div>
-
-                {salidaEsOtra && (
-                  <div className="p-3 rounded-2xl bg-white/90 border border-amber-200 space-y-2.5">
-                    <p className="text-[11px] font-bold text-amber-950">
-                      Nuevo punto de salida para este viaje (no permite carga)
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                          Nombre del punto *
+                  {(salida.mostrarObservacion || salida.observaciones) && (
+                    <div>
+                      <div className="flex items-center justify-between mb-0.5">
+                        <label className="block text-[11px] font-semibold text-amber-900">
+                          Observación
                         </label>
-                        <input
-                          type="text"
-                          required
-                          value={salidaOtra.nombre}
-                          onChange={(e) =>
-                            setSalidaOtra((prev) => ({
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSalida((prev) => ({
                               ...prev,
-                              nombre: e.target.value,
+                              observaciones: "",
+                              mostrarObservacion: false,
                             }))
                           }
-                          className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
-                        />
+                          className="text-[10px] text-amber-800 hover:underline cursor-pointer"
+                        >
+                          Ocultar
+                        </button>
                       </div>
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                          Dirección
-                        </label>
-                        <input
-                          type="text"
-                          value={salidaOtra.direccion}
-                          onChange={(e) =>
-                            setSalidaOtra((prev) => ({
-                              ...prev,
-                              direccion: e.target.value,
-                            }))
-                          }
-                          className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                          Localidad
-                        </label>
-                        <input
-                          type="text"
-                          value={salidaOtra.localidad}
-                          onChange={(e) =>
-                            setSalidaOtra((prev) => ({
-                              ...prev,
-                              localidad: e.target.value,
-                            }))
-                          }
-                          className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                          Latitud (opcional)
-                        </label>
-                        <input
-                          type="number"
-                          step="any"
-                          value={salidaOtra.latitud}
-                          onChange={(e) =>
-                            setSalidaOtra((prev) => ({
-                              ...prev,
-                              latitud: e.target.value,
-                            }))
-                          }
-                          className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                          Longitud (opcional)
-                        </label>
-                        <input
-                          type="number"
-                          step="any"
-                          value={salidaOtra.longitud}
-                          onChange={(e) =>
-                            setSalidaOtra((prev) => ({
-                              ...prev,
-                              longitud: e.target.value,
-                            }))
-                          }
-                          className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
-                        />
-                      </div>
+                      <input
+                        type="text"
+                        value={salida.observaciones}
+                        onChange={(e) =>
+                          setSalida((prev) => ({
+                            ...prev,
+                            observaciones: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-2xl bg-white border border-amber-200 text-xs sm:text-sm"
+                      />
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
 
                 {puedeCargarEnSalida && (
                   <div className="pt-2 border-t border-amber-200/90 space-y-2">
@@ -2564,7 +2491,7 @@ export default function ViajesPage() {
 
                 const ubicacionesYaOcupadasAntes = new Set(
                   [
-                    salidaEsOtra ? null : salida.ubicacion_id,
+                    salida.ubicacion_id,
                     ...intermediasEfectivas
                       .slice(0, idx)
                       .map((item) => item.ubicacion_id),
@@ -2608,6 +2535,26 @@ export default function ViajesPage() {
                       </span>
 
                       <div className="flex items-center gap-1.5">
+                        {!p.mostrarObservacion && !p.observaciones && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleActualizarIntermedia(
+                                idx,
+                                "mostrarObservacion",
+                                true,
+                              )
+                            }
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white border text-[11px] font-semibold cursor-pointer ${
+                              esCarga
+                                ? "border-amber-300 text-amber-900 hover:bg-amber-100/70"
+                                : "border-emerald-300 text-emerald-900 hover:bg-emerald-100/70"
+                            }`}
+                          >
+                            <MessageSquarePlus className="w-3 h-3" />
+                            Agregar observación
+                          </button>
+                        )}
                         {!esCarga && (
                           <button
                             type="button"
@@ -2642,7 +2589,6 @@ export default function ViajesPage() {
                           Ubicación *
                         </label>
                         <select
-                          required
                           value={p.ubicacion_id}
                           onChange={(e) =>
                             handleActualizarIntermedia(
@@ -2666,27 +2612,49 @@ export default function ViajesPage() {
                         </select>
                       </div>
 
-                      <div>
-                        <label
-                          className={`block text-[11px] font-semibold mb-0.5 ${
-                            esCarga ? "text-amber-900" : "text-emerald-900"
-                          }`}
-                        >
-                          Observación
-                        </label>
-                        <input
-                          type="text"
-                          value={p.observaciones}
-                          onChange={(e) =>
-                            handleActualizarIntermedia(
-                              idx,
-                              "observaciones",
-                              e.target.value,
-                            )
-                          }
-                          className="w-full px-3 py-2 rounded-2xl bg-white border border-slate-200 text-xs sm:text-sm"
-                        />
-                      </div>
+                      {(p.mostrarObservacion || p.observaciones) && (
+                        <div>
+                          <div className="flex items-center justify-between mb-0.5">
+                            <label
+                              className={`block text-[11px] font-semibold ${
+                                esCarga ? "text-amber-900" : "text-emerald-900"
+                              }`}
+                            >
+                              Observación
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleActualizarIntermedia(
+                                  idx,
+                                  "observaciones",
+                                  "",
+                                );
+                                handleActualizarIntermedia(
+                                  idx,
+                                  "mostrarObservacion",
+                                  false,
+                                );
+                              }}
+                              className="text-[10px] text-slate-600 hover:underline cursor-pointer"
+                            >
+                              Ocultar
+                            </button>
+                          </div>
+                          <input
+                            type="text"
+                            value={p.observaciones}
+                            onChange={(e) =>
+                              handleActualizarIntermedia(
+                                idx,
+                                "observaciones",
+                                e.target.value,
+                              )
+                            }
+                            className="w-full px-3 py-2 rounded-2xl bg-white border border-slate-200 text-xs sm:text-sm"
+                          />
+                        </div>
+                      )}
                     </div>
 
                     {esCarga &&
@@ -2781,144 +2749,135 @@ export default function ViajesPage() {
                         </div>
                       )}
 
-                    {!esCarga &&
-                      (mostrarAgregarDescargaParada ||
-                        (p.descargas || []).length > 0) && (
-                        <div className="pt-2 border-t border-emerald-200/90 space-y-2">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[11px] font-bold uppercase tracking-wide text-emerald-950 flex items-center gap-1">
-                              <ArrowDownCircle className="w-3.5 h-3.5 text-emerald-700" />
-                              Descarga ({p.descargas?.length || 0})
-                            </span>
-                            {mostrarAgregarDescargaParada && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleAgregarDescargaIntermedia(idx)
+                    {!esCarga && (
+                      <div className="pt-2 border-t border-emerald-200/90 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-bold uppercase tracking-wide text-emerald-950 flex items-center gap-1">
+                            <ArrowDownCircle className="w-3.5 h-3.5 text-emerald-700" />
+                            Descarga ({p.descargas?.length || 0})
+                          </span>
+                          <button
+                            type="button"
+                            disabled={!mostrarAgregarDescargaParada}
+                            onClick={() => handleAgregarDescargaIntermedia(idx)}
+                            className="text-xs font-semibold text-emerald-800 hover:text-emerald-950 disabled:opacity-45 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Agregar descarga
+                          </button>
+                        </div>
+
+                        {tieneDescargas && (
+                          <div className="space-y-2">
+                            <div className="max-w-xs">
+                              <label className="block text-[10px] font-semibold text-emerald-900 mb-0.5">
+                                Número de remito (opcional)
+                              </label>
+                              <input
+                                type="text"
+                                value={p.numero_remito}
+                                onChange={(e) =>
+                                  handleActualizarIntermedia(
+                                    idx,
+                                    "numero_remito",
+                                    e.target.value,
+                                  )
                                 }
-                                className="text-xs font-semibold text-emerald-800 hover:text-emerald-950 inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                                Agregar descarga
-                              </button>
-                            )}
-                          </div>
+                                className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-emerald-200 text-xs"
+                              />
+                            </div>
 
-                          {tieneDescargas && (
-                            <div className="space-y-2">
-                              <div className="max-w-xs">
-                                <label className="block text-[10px] font-semibold text-emerald-900 mb-0.5">
-                                  Número de remito (opcional)
-                                </label>
-                                <input
-                                  type="text"
-                                  value={p.numero_remito}
-                                  onChange={(e) =>
-                                    handleActualizarIntermedia(
-                                      idx,
-                                      "numero_remito",
-                                      e.target.value,
-                                    )
-                                  }
-                                  className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-emerald-200 text-xs"
-                                />
-                              </div>
+                            {(p.descargas || []).map((dg, dIdx) => {
+                              const maxLitros = getMaxDescargaParaItem(
+                                idx,
+                                dIdx,
+                              );
+                              const prodUpper = String(dg.producto || "")
+                                .trim()
+                                .toUpperCase();
+                              const opcionesProd = Array.from(
+                                new Set([
+                                  ...productosCargadosLista,
+                                  ...(prodUpper ? [prodUpper] : []),
+                                ]),
+                              );
 
-                              {(p.descargas || []).map((dg, dIdx) => {
-                                const maxLitros = getMaxDescargaParaItem(
-                                  idx,
-                                  dIdx,
-                                );
-                                const prodUpper = String(dg.producto || "")
-                                  .trim()
-                                  .toUpperCase();
-                                const opcionesProd = Array.from(
-                                  new Set([
-                                    ...productosCargadosLista,
-                                    ...(prodUpper ? [prodUpper] : []),
-                                  ]),
-                                );
-
-                                return (
-                                  <div
-                                    key={dIdx}
-                                    className="grid grid-cols-12 gap-2 items-end"
-                                  >
-                                    <div className="col-span-6">
-                                      {dIdx === 0 && (
-                                        <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                                          Producto cargado
-                                        </span>
-                                      )}
-                                      <select
-                                        value={dg.producto}
-                                        onChange={(e) =>
-                                          handleActualizarDescargaIntermedia(
-                                            idx,
-                                            dIdx,
-                                            "producto",
-                                            e.target.value,
-                                          )
-                                        }
-                                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
-                                      >
-                                        <option value="">
-                                          {opcionesProd.length > 0
-                                            ? "Seleccionar producto..."
-                                            : "Cargá litros primero"}
-                                        </option>
-                                        {opcionesProd.map((pr) => (
-                                          <option key={pr} value={pr}>
-                                            {pr} (cargado:{" "}
-                                            {mapaCargadoPorProducto.get(pr) ||
-                                              0}{" "}
-                                            L)
-                                          </option>
-                                        ))}
-                                      </select>
-                                    </div>
-                                    <div className="col-span-5">
-                                      {dIdx === 0 && (
-                                        <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                                          Litros (máx. {maxLitros} L)
-                                        </span>
-                                      )}
-                                      <input
-                                        type="number"
-                                        step="0.01"
-                                        min="0"
-                                        max={maxLitros}
-                                        value={dg.litros}
-                                        onChange={(e) =>
-                                          handleActualizarDescargaIntermedia(
-                                            idx,
-                                            dIdx,
-                                            "litros",
-                                            e.target.value,
-                                          )
-                                        }
-                                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
-                                      />
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        handleQuitarDescargaIntermedia(
+                              return (
+                                <div
+                                  key={dIdx}
+                                  className="grid grid-cols-12 gap-2 items-end"
+                                >
+                                  <div className="col-span-6">
+                                    {dIdx === 0 && (
+                                      <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                                        Producto cargado
+                                      </span>
+                                    )}
+                                    <select
+                                      value={dg.producto}
+                                      onChange={(e) =>
+                                        handleActualizarDescargaIntermedia(
                                           idx,
                                           dIdx,
+                                          "producto",
+                                          e.target.value,
                                         )
                                       }
-                                      className="col-span-1 p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg flex justify-center cursor-pointer"
+                                      className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
                                     >
-                                      <X className="w-3.5 h-3.5" />
-                                    </button>
+                                      <option value="">
+                                        {opcionesProd.length > 0
+                                          ? "Seleccionar producto..."
+                                          : "Cargá litros primero"}
+                                      </option>
+                                      {opcionesProd.map((pr) => (
+                                        <option key={pr} value={pr}>
+                                          {pr} (cargado:{" "}
+                                          {mapaCargadoPorProducto.get(pr) || 0}{" "}
+                                          L)
+                                        </option>
+                                      ))}
+                                    </select>
                                   </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      )}
+                                  <div className="col-span-5">
+                                    {dIdx === 0 && (
+                                      <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                                        Litros (máx. {maxLitros} L)
+                                      </span>
+                                    )}
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      min="0"
+                                      max={maxLitros}
+                                      value={dg.litros}
+                                      onChange={(e) =>
+                                        handleActualizarDescargaIntermedia(
+                                          idx,
+                                          dIdx,
+                                          "litros",
+                                          e.target.value,
+                                        )
+                                      }
+                                      className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
+                                    />
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleQuitarDescargaIntermedia(idx, dIdx)
+                                    }
+                                    className="col-span-1 p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg flex justify-center cursor-pointer"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -2930,14 +2889,31 @@ export default function ViajesPage() {
                   <span className="text-xs font-extrabold uppercase tracking-wide text-violet-900">
                     Punto #{puntoLlegada?.numero} · Llegada
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setPuntoAbierto(null)}
-                    className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold cursor-pointer"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    OK
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {!llegada.mostrarObservacion && !llegada.observaciones && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLlegada((prev) => ({
+                            ...prev,
+                            mostrarObservacion: true,
+                          }))
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white border border-violet-300 text-violet-900 hover:bg-violet-100/70 text-[11px] font-semibold cursor-pointer"
+                      >
+                        <MessageSquarePlus className="w-3 h-3" />
+                        Agregar observación
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setPuntoAbierto(null)}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      OK
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2946,7 +2922,6 @@ export default function ViajesPage() {
                       Ubicación de llegada (propia) *
                     </label>
                     <select
-                      required
                       value={llegada.ubicacion_id}
                       onChange={(e) =>
                         setLlegada((prev) => ({
@@ -2967,22 +2942,39 @@ export default function ViajesPage() {
                     </select>
                   </div>
 
-                  <div>
-                    <label className="block text-[11px] font-semibold text-violet-900 mb-0.5">
-                      Observación
-                    </label>
-                    <input
-                      type="text"
-                      value={llegada.observaciones}
-                      onChange={(e) =>
-                        setLlegada((prev) => ({
-                          ...prev,
-                          observaciones: e.target.value,
-                        }))
-                      }
-                      className="w-full px-3 py-2 rounded-2xl bg-white border border-violet-200 text-xs sm:text-sm"
-                    />
-                  </div>
+                  {(llegada.mostrarObservacion || llegada.observaciones) && (
+                    <div>
+                      <div className="flex items-center justify-between mb-0.5">
+                        <label className="block text-[11px] font-semibold text-violet-900">
+                          Observación
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLlegada((prev) => ({
+                              ...prev,
+                              observaciones: "",
+                              mostrarObservacion: false,
+                            }))
+                          }
+                          className="text-[10px] text-violet-800 hover:underline cursor-pointer"
+                        >
+                          Ocultar
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={llegada.observaciones}
+                        onChange={(e) =>
+                          setLlegada((prev) => ({
+                            ...prev,
+                            observaciones: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-2xl bg-white border border-violet-200 text-xs sm:text-sm"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -3372,6 +3364,19 @@ export default function ViajesPage() {
           </div>
         </form>
 
+        {/* Modal de ubicación eventual para opción "Otra" en salida */}
+        <NuevaUbicacionModal
+          key={`otra-salida-${editandoId || "nuevo"}`}
+          open={modalOtraSalidaOpen}
+          onClose={() => setModalOtraSalidaOpen(false)}
+          defaultTipo="PROPIA"
+          esEventual={true}
+          ocultarTipo={true}
+          ocultarCategoria={true}
+          tituloPersonalizado="Nueva ubicación de salida (eventual)"
+          onSaved={handleNuevaUbicacionSalidaGuardada}
+        />
+
         {/* Modal de resumen previo a guardar */}
         {resumenPendiente && (
           <div className="fixed inset-0 z-[9999] bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-4">
@@ -3650,9 +3655,13 @@ export default function ViajesPage() {
 
       {/* Modal para puntos en viaje EN_PROCESO */}
       {modalPuntoEnProceso && (
-        <div className="fixed inset-0 z-[9999] bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-[9999] bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-4"
+          onClick={() => !guardandoModalPunto && setModalPuntoEnProceso(null)}
+        >
           <form
             onSubmit={handleGuardarModalPuntoEnProceso}
+            onClick={(e) => e.stopPropagation()}
             className="bg-white rounded-3xl border border-slate-200 shadow-xl max-w-md w-full p-6 space-y-4"
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -3667,11 +3676,18 @@ export default function ViajesPage() {
               <button
                 type="button"
                 onClick={() => setModalPuntoEnProceso(null)}
+                disabled={guardandoModalPunto}
                 className="p-1.5 rounded-xl text-slate-500 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {modalPuntoEnProceso.errorModal && (
+              <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+                {modalPuntoEnProceso.errorModal}
+              </div>
+            )}
 
             <div className="space-y-3 text-xs">
               <div>
@@ -3691,10 +3707,10 @@ export default function ViajesPage() {
                 />
               </div>
 
-              {modalPuntoEnProceso.puedeIngresarRemito && (
+              {modalPuntoEnProceso.esDescarga && (
                 <div>
                   <label className="block font-semibold text-emerald-900 mb-1">
-                    Número de remito (descarga)
+                    Número de remito
                   </label>
                   <input
                     type="text"

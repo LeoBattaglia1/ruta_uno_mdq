@@ -8,18 +8,28 @@ export const listarUbicaciones = async (_req, res) => {
 };
 
 export const crearUbicacion = async (req, res) => {
-  const { nombre, direccion, localidad, latitud, longitud } = req.body;
+  const { nombre, direccion, localidad, latitud, longitud, es_eventual } =
+    req.body;
+  const eventualFlag = es_eventual ? 1 : 0;
+
   const [result] = await pool.query(
-    "INSERT INTO ubicaciones (nombre, direccion, localidad, latitud, longitud) VALUES (?, ?, ?, ?, ?)",
+    "INSERT INTO ubicaciones (nombre, direccion, localidad, latitud, longitud, es_eventual) VALUES (?, ?, ?, ?, ?, ?)",
     [
       nombre,
       direccion || null,
       localidad || null,
       latitud || null,
       longitud || null,
+      eventualFlag,
     ],
   );
-  res.status(201).json({ id: result.insertId, nombre });
+
+  const [[creada]] = await pool.query(
+    "SELECT * FROM ubicaciones WHERE id = ?",
+    [result.insertId],
+  );
+
+  res.status(201).json(creada);
 };
 
 export const listarClientes = async (_req, res) => {
@@ -146,7 +156,6 @@ export const eliminarUbicacion = async (req, res) => {
   res.json({ ok: true, id: Number(id) });
 };
 
-// catalogos.controller.js
 export const cambiarEstadoCliente = async (req, res) => {
   const { id } = req.params;
   const { activo } = req.body;

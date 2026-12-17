@@ -1,6 +1,7 @@
 import pool from "../config/db.js";
 
 const ESTADOS_VALIDOS = new Set(["PROGRAMADO", "EN_PROCESO", "FINALIZADO"]);
+const TIPOS_COBRO_VALIDOS = new Set(["KILOMETRO", "LITRO", "METRO_CUBICO"]);
 const TIPOS_PARADA_VALIDOS = new Set([
   "SOLO_SALIDA",
   "SALIDA_CARGA",
@@ -27,6 +28,46 @@ function calcularDistanciaKm(lat1, lon1, lat2, lon2) {
   return Number(
     (2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(2),
   );
+}
+
+function normalizarTipoCobro(valor) {
+  const upper = String(valor || "KILOMETRO").toUpperCase();
+  return TIPOS_COBRO_VALIDOS.has(upper) ? upper : "KILOMETRO";
+}
+
+function calcularImporteViaje({
+  tipoCobro,
+  kmRutaGeneral,
+  kmZonaFria,
+  precioKmRuta,
+  precioKmZonaFria,
+  totalLitros,
+  precioLitro,
+  precioMetroCubico,
+  importeEnviado,
+}) {
+  if (
+    importeEnviado !== undefined &&
+    importeEnviado !== null &&
+    importeEnviado !== ""
+  ) {
+    const num = Number(importeEnviado);
+    if (!Number.isNaN(num)) return Number(num.toFixed(2));
+  }
+
+  if (tipoCobro === "LITRO") {
+    return Number(
+      ((Number(totalLitros) || 0) * (Number(precioLitro) || 0)).toFixed(2),
+    );
+  }
+  if (tipoCobro === "METRO_CUBICO") {
+    const m3 = (Number(totalLitros) || 0) / 1000;
+    return Number((m3 * (Number(precioMetroCubico) || 0)).toFixed(2));
+  }
+
+  const subRuta = (Number(kmRutaGeneral) || 0) * (Number(precioKmRuta) || 0);
+  const subFria = (Number(kmZonaFria) || 0) * (Number(precioKmZonaFria) || 0);
+  return Number((subRuta + subFria).toFixed(2));
 }
 
 async function adjuntarDetallesViajes(viajesRows) {
@@ -328,6 +369,14 @@ export const crearViaje = async (req, res) => {
       chofer_id,
       numero_orden,
       kilometros_totales,
+      km_zona_fria,
+      km_ruta_general,
+      tipo_cobro,
+      precio_km_ruta,
+      precio_km_zona_fria,
+      precio_litro,
+      precio_metro_cubico,
+      importe_estimado,
       estado,
       observaciones,
       recorrido = [],
@@ -351,6 +400,50 @@ export const crearViaje = async (req, res) => {
         ? Number(kilometros_totales) || 0
         : await calcularKmTotalesDesdeTramos(conn, recorrido);
 
+    const kmFriaFinal =
+      km_zona_fria !== "" && km_zona_fria != null
+        ? Math.min(kmCalculados, Math.max(0, Number(km_zona_fria) || 0))
+        : 0;
+
+    const kmRutaFinal =
+      km_ruta_general !== "" && km_ruta_general != null
+        ? Math.max(0, Number(km_ruta_general) || 0)
+        : Math.max(0, Number((kmCalculados - kmFriaFinal).toFixed(2)));
+
+    const totalLitrosCargados = Array.isArray(cargas)
+      ? cargas
+          .filter((c) => !c.tipo || String(c.tipo).toUpperCase() === "CARGA")
+          .reduce((acc, c) => acc + (Number(c.litros) || 0), 0)
+      : 0;
+
+    const tipoCobroFinal = normalizarTipoCobro(tipo_cobro);
+    const pKmRuta =
+      precio_km_ruta !== "" && precio_km_ruta != null
+        ? Number(precio_km_ruta)
+        : null;
+    const pKmFria =
+      precio_km_zona_fria !== "" && precio_km_zona_fria != null
+        ? Number(precio_km_zona_fria)
+        : null;
+    const pLitro =
+      precio_litro !== "" && precio_litro != null ? Number(precio_litro) : null;
+    const pM3 =
+      precio_metro_cubico !== "" && precio_metro_cubico != null
+        ? Number(precio_metro_cubico)
+        : null;
+
+    const importeFinal = calcularImporteViaje({
+      tipoCobro: tipoCobroFinal,
+      kmRutaGeneral: kmRutaFinal,
+      kmZonaFria: kmFriaFinal,
+      precioKmRuta: pKmRuta,
+      precioKmZonaFria: pKmFria,
+      totalLitros: totalLitrosCargados,
+      precioLitro: pLitro,
+      precioMetroCubico: pM3,
+      importeEnviado: importe_estimado,
+    });
+
     const [result] = await conn.query(
       `
       INSERT INTO viajes (
@@ -361,9 +454,17 @@ export const crearViaje = async (req, res) => {
         chofer_id,
         numero_orden,
         kilometros_totales,
+        km_zona_fria,
+        km_ruta_general,
+        tipo_cobro,
+        precio_km_ruta,
+        precio_km_zona_fria,
+        precio_litro,
+        precio_metro_cubico,
+        importe_estimado,
         estado,
         observaciones
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
       [
         fecha_inicio_viaje,
@@ -373,6 +474,14 @@ export const crearViaje = async (req, res) => {
         Number(chofer_id),
         numero_orden?.trim() || null,
         kmCalculados,
+        kmFriaFinal,
+        kmRutaFinal,
+        tipoCobroFinal,
+        pKmRuta,
+        pKmFria,
+        pLitro,
+        pM3,
+        importeFinal,
         estadoFinal,
         observaciones?.trim() || null,
       ],
@@ -416,6 +525,14 @@ export const actualizarViaje = async (req, res) => {
       chofer_id,
       numero_orden,
       kilometros_totales,
+      km_zona_fria,
+      km_ruta_general,
+      tipo_cobro,
+      precio_km_ruta,
+      precio_km_zona_fria,
+      precio_litro,
+      precio_metro_cubico,
+      importe_estimado,
       estado,
       observaciones,
       recorrido,
@@ -435,6 +552,78 @@ export const actualizarViaje = async (req, res) => {
           ? await calcularKmTotalesDesdeTramos(conn, recorrido)
           : Number(existente.kilometros_totales || 0);
 
+    const kmFriaFinal =
+      km_zona_fria !== "" && km_zona_fria !== undefined && km_zona_fria !== null
+        ? Math.min(kmFinal, Math.max(0, Number(km_zona_fria) || 0))
+        : Number(existente.km_zona_fria || 0);
+
+    const kmRutaFinal =
+      km_ruta_general !== "" &&
+      km_ruta_general !== undefined &&
+      km_ruta_general !== null
+        ? Math.max(0, Number(km_ruta_general) || 0)
+        : Math.max(0, Number((kmFinal - kmFriaFinal).toFixed(2)));
+
+    let totalLitrosCargados = 0;
+    if (Array.isArray(cargas)) {
+      totalLitrosCargados = cargas
+        .filter((c) => !c.tipo || String(c.tipo).toUpperCase() === "CARGA")
+        .reduce((acc, c) => acc + (Number(c.litros) || 0), 0);
+    } else {
+      const [[prevCargas]] = await conn.query(
+        `SELECT COALESCE(SUM(litros), 0) AS total
+         FROM viaje_cargas
+         WHERE viaje_id = ? AND tipo = 'CARGA'`,
+        [id],
+      );
+      totalLitrosCargados = Number(prevCargas?.total || 0);
+    }
+
+    const tipoCobroFinal =
+      tipo_cobro !== undefined
+        ? normalizarTipoCobro(tipo_cobro)
+        : normalizarTipoCobro(existente.tipo_cobro);
+
+    const pKmRuta =
+      precio_km_ruta !== undefined
+        ? precio_km_ruta !== "" && precio_km_ruta !== null
+          ? Number(precio_km_ruta)
+          : null
+        : existente.precio_km_ruta;
+
+    const pKmFria =
+      precio_km_zona_fria !== undefined
+        ? precio_km_zona_fria !== "" && precio_km_zona_fria !== null
+          ? Number(precio_km_zona_fria)
+          : null
+        : existente.precio_km_zona_fria;
+
+    const pLitro =
+      precio_litro !== undefined
+        ? precio_litro !== "" && precio_litro !== null
+          ? Number(precio_litro)
+          : null
+        : existente.precio_litro;
+
+    const pM3 =
+      precio_metro_cubico !== undefined
+        ? precio_metro_cubico !== "" && precio_metro_cubico !== null
+          ? Number(precio_metro_cubico)
+          : null
+        : existente.precio_metro_cubico;
+
+    const importeFinal = calcularImporteViaje({
+      tipoCobro: tipoCobroFinal,
+      kmRutaGeneral: kmRutaFinal,
+      kmZonaFria: kmFriaFinal,
+      precioKmRuta: pKmRuta,
+      precioKmZonaFria: pKmFria,
+      totalLitros: totalLitrosCargados,
+      precioLitro: pLitro,
+      precioMetroCubico: pM3,
+      importeEnviado: importe_estimado,
+    });
+
     await conn.query(
       `
       UPDATE viajes
@@ -446,6 +635,14 @@ export const actualizarViaje = async (req, res) => {
         chofer_id = ?,
         numero_orden = ?,
         kilometros_totales = ?,
+        km_zona_fria = ?,
+        km_ruta_general = ?,
+        tipo_cobro = ?,
+        precio_km_ruta = ?,
+        precio_km_zona_fria = ?,
+        precio_litro = ?,
+        precio_metro_cubico = ?,
+        importe_estimado = ?,
         estado = ?,
         observaciones = ?
       WHERE id = ?
@@ -466,6 +663,14 @@ export const actualizarViaje = async (req, res) => {
           ? numero_orden?.trim() || null
           : existente.numero_orden,
         kmFinal,
+        kmFriaFinal,
+        kmRutaFinal,
+        tipoCobroFinal,
+        pKmRuta,
+        pKmFria,
+        pLitro,
+        pM3,
+        importeFinal,
         estadoFinal,
         observaciones !== undefined
           ? observaciones?.trim() || null

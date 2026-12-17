@@ -1,5 +1,15 @@
 import pool from "../config/db.js";
 
+const TIPOS_COBRO_VALIDOS = new Set(["KILOMETRO", "LITRO", "METRO_CUBICO"]);
+const RUBROS_PROVEEDOR_VALIDOS = new Set([
+  "TALLER",
+  "REPUESTOS",
+  "GOMERIA",
+  "ESTACION_SERVICIO",
+  "SEGUROS",
+  "OTRO",
+]);
+
 export const listarUbicaciones = async (_req, res) => {
   const [rows] = await pool.query(
     "SELECT * FROM ubicaciones WHERE activo = 1 ORDER BY nombre",
@@ -33,9 +43,7 @@ export const crearUbicacion = async (req, res) => {
 };
 
 export const listarClientes = async (_req, res) => {
-  const [rows] = await pool.query(
-    "SELECT * FROM clientes WHERE activo = 1 ORDER BY nombre",
-  );
+  const [rows] = await pool.query("SELECT * FROM clientes ORDER BY nombre");
   res.json(rows);
 };
 
@@ -70,26 +78,120 @@ export const crearEstacionCliente = async (req, res) => {
 };
 
 export const listarProveedores = async (_req, res) => {
-  const [rows] = await pool.query(
-    "SELECT * FROM proveedores WHERE activo = 1 ORDER BY nombre",
-  );
+  const [rows] = await pool.query(`
+    SELECT
+      p.id,
+      p.cliente_id,
+      COALESCE(c.nombre, p.nombre) AS nombre,
+      COALESCE(c.razon_social, p.razon_social) AS razon_social,
+      COALESCE(c.cuit, p.cuit) AS cuit,
+      p.rubro,
+      COALESCE(c.telefono, p.telefono) AS telefono,
+      COALESCE(c.mail, p.mail) AS mail,
+      p.direccion,
+      p.activo,
+      p.created_at
+    FROM proveedores p
+    LEFT JOIN clientes c ON c.id = p.cliente_id
+    ORDER BY p.rubro, nombre
+  `);
   res.json(rows);
 };
 
 export const crearProveedor = async (req, res) => {
-  const { nombre, razon_social, cuit, rubro, telefono, mail } = req.body;
+  const {
+    nombre,
+    razon_social,
+    cuit,
+    rubro,
+    telefono,
+    mail,
+    direccion,
+    cliente_id,
+  } = req.body;
+  const rubroFinal = RUBROS_PROVEEDOR_VALIDOS.has(
+    String(rubro || "").toUpperCase(),
+  )
+    ? String(rubro).toUpperCase()
+    : "OTRO";
+
   const [result] = await pool.query(
-    "INSERT INTO proveedores (nombre, razon_social, cuit, rubro, telefono, mail) VALUES (?, ?, ?, ?, ?, ?)",
+    "INSERT INTO proveedores (nombre, razon_social, cuit, rubro, telefono, mail, direccion, cliente_id, activo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)",
     [
-      nombre,
-      razon_social || null,
-      cuit || null,
-      rubro || "OTRO",
-      telefono || null,
-      mail || null,
+      nombre?.trim(),
+      razon_social?.trim() || null,
+      cuit?.trim() || null,
+      rubroFinal,
+      telefono?.trim() || null,
+      mail?.trim() || null,
+      direccion?.trim() || null,
+      cliente_id ? Number(cliente_id) : null,
     ],
   );
-  res.status(201).json({ id: result.insertId, nombre });
+
+  const [[creado]] = await pool.query(
+    "SELECT * FROM proveedores WHERE id = ?",
+    [result.insertId],
+  );
+  res.status(201).json(creado);
+};
+
+export const actualizarProveedor = async (req, res) => {
+  const { id } = req.params;
+  const { nombre, razon_social, cuit, rubro, telefono, mail, direccion } =
+    req.body;
+
+  const [[existente]] = await pool.query(
+    "SELECT * FROM proveedores WHERE id = ?",
+    [id],
+  );
+  if (!existente) {
+    return res.status(404).json({ error: "Proveedor no encontrado" });
+  }
+
+  const rubroFinal = RUBROS_PROVEEDOR_VALIDOS.has(
+    String(rubro || "").toUpperCase(),
+  )
+    ? String(rubro).toUpperCase()
+    : existente.rubro;
+
+  await pool.query(
+    `UPDATE proveedores
+     SET nombre = ?, razon_social = ?, cuit = ?, rubro = ?, telefono = ?, mail = ?, direccion = ?
+     WHERE id = ?`,
+    [
+      nombre?.trim() || existente.nombre,
+      razon_social !== undefined
+        ? razon_social?.trim() || null
+        : existente.razon_social,
+      cuit !== undefined ? cuit?.trim() || null : existente.cuit,
+      rubroFinal,
+      telefono !== undefined ? telefono?.trim() || null : existente.telefono,
+      mail !== undefined ? mail?.trim() || null : existente.mail,
+      direccion !== undefined ? direccion?.trim() || null : existente.direccion,
+      id,
+    ],
+  );
+
+  const [[actualizado]] = await pool.query(
+    "SELECT * FROM proveedores WHERE id = ?",
+    [id],
+  );
+  res.json(actualizado);
+};
+
+export const cambiarEstadoProveedor = async (req, res) => {
+  const { id } = req.params;
+  const valorActivo = req.body?.activo ? 1 : 0;
+
+  const [result] = await pool.query(
+    "UPDATE proveedores SET activo = ? WHERE id = ?",
+    [valorActivo, id],
+  );
+  if (result.affectedRows === 0) {
+    return res.status(404).json({ error: "Proveedor no encontrado" });
+  }
+  res.json({ id: Number(id), activo: valorActivo });
 };
 
 export const actualizarUbicacion = async (req, res) => {
@@ -170,10 +272,13 @@ export const cambiarEstadoCliente = async (req, res) => {
     return res.status(404).json({ error: "Cliente no encontrado" });
   }
 
+  await pool.query("UPDATE proveedores SET activo = ? WHERE cliente_id = ?", [
+    valorActivo,
+    id,
+  ]);
+
   res.json({ id: Number(id), activo: valorActivo });
 };
-
-const TIPOS_COBRO_VALIDOS = new Set(["KILOMETRO", "LITRO", "METRO_CUBICO"]);
 
 export const crearCliente = async (req, res) => {
   const { nombre, razon_social, cuit, telefono, mail, tipo_cobro } = req.body;
@@ -186,25 +291,45 @@ export const crearCliente = async (req, res) => {
     ? String(tipo_cobro).toUpperCase()
     : "KILOMETRO";
 
-  const [result] = await pool.query(
-    `INSERT INTO clientes
-      (nombre, razon_social, cuit, telefono, mail, tipo_cobro)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [
-      nombreFinal,
-      razonFinal,
-      cuit || null,
-      telefono || null,
-      mail || null,
-      tipoCobroFinal,
-    ],
-  );
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
 
-  const [[creado]] = await pool.query("SELECT * FROM clientes WHERE id = ?", [
-    result.insertId,
-  ]);
+    const [result] = await conn.query(
+      `INSERT INTO clientes
+        (nombre, razon_social, cuit, telefono, mail, tipo_cobro)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        nombreFinal,
+        razonFinal,
+        cuit || null,
+        telefono || null,
+        mail || null,
+        tipoCobroFinal,
+      ],
+    );
 
-  res.status(201).json(creado);
+    const clienteId = result.insertId;
+
+    await conn.query(
+      `INSERT INTO proveedores (nombre, rubro, cliente_id, activo)
+       VALUES (?, 'ESTACION_SERVICIO', ?, 1)`,
+      [nombreFinal, clienteId],
+    );
+
+    await conn.commit();
+
+    const [[creado]] = await pool.query("SELECT * FROM clientes WHERE id = ?", [
+      clienteId,
+    ]);
+
+    res.status(201).json(creado);
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
 };
 
 export const actualizarCliente = async (req, res) => {
@@ -219,29 +344,55 @@ export const actualizarCliente = async (req, res) => {
     ? String(tipo_cobro).toUpperCase()
     : "KILOMETRO";
 
-  const [result] = await pool.query(
-    `UPDATE clientes
-     SET nombre = ?, razon_social = ?, cuit = ?, telefono = ?, mail = ?, tipo_cobro = ?
-     WHERE id = ?`,
-    [
-      nombreFinal,
-      razonFinal,
-      cuit || null,
-      telefono || null,
-      mail || null,
-      tipoCobroFinal,
-      id,
-    ],
-  );
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
 
-  if (result.affectedRows === 0) {
-    return res.status(404).json({ error: "Cliente no encontrado" });
+    const [result] = await conn.query(
+      `UPDATE clientes
+       SET nombre = ?, razon_social = ?, cuit = ?, telefono = ?, mail = ?, tipo_cobro = ?
+       WHERE id = ?`,
+      [
+        nombreFinal,
+        razonFinal,
+        cuit || null,
+        telefono || null,
+        mail || null,
+        tipoCobroFinal,
+        id,
+      ],
+    );
+
+    if (result.affectedRows === 0) {
+      await conn.rollback();
+      return res.status(404).json({ error: "Cliente no encontrado" });
+    }
+
+    const [provActualizado] = await conn.query(
+      "UPDATE proveedores SET nombre = ? WHERE cliente_id = ?",
+      [nombreFinal, id],
+    );
+
+    if (provActualizado.affectedRows === 0) {
+      await conn.query(
+        `INSERT INTO proveedores (nombre, rubro, cliente_id, activo)
+         VALUES (?, 'ESTACION_SERVICIO', ?, 1)`,
+        [nombreFinal, id],
+      );
+    }
+
+    await conn.commit();
+
+    const [[actualizado]] = await pool.query(
+      "SELECT * FROM clientes WHERE id = ?",
+      [id],
+    );
+
+    res.json(actualizado);
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
   }
-
-  const [[actualizado]] = await pool.query(
-    "SELECT * FROM clientes WHERE id = ?",
-    [id],
-  );
-
-  res.json(actualizado);
 };

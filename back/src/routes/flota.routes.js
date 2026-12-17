@@ -2,6 +2,7 @@ import { Router } from "express";
 import {
   listarCamiones,
   crearCamion,
+  actualizarCamion,
   listarChoferes,
   crearChofer,
   listarNovedadesChofer,
@@ -16,6 +17,7 @@ const router = Router();
 
 router.get("/camiones", listarCamiones);
 router.post("/camiones", crearCamion);
+router.put("/camiones/:id", actualizarCamion);
 
 router.get("/choferes", listarChoferes);
 router.post("/choferes", crearChofer);

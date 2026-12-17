@@ -735,37 +735,8 @@ export default function ViajesPage() {
   }, []);
 
   useEffect(() => {
-    let activo = true;
-    Promise.all([
-      apiRequest("/viajes"),
-      apiRequest("/catalogos/ubicaciones"),
-      apiRequest("/catalogos/estaciones-cliente").catch(() => []),
-      apiRequest("/catalogos/clientes"),
-      apiRequest("/flota/camiones").catch(() => []),
-      apiRequest("/flota/choferes").catch(() => []),
-    ])
-      .then(([vjs, ubs, ests, clis, cms, chs]) => {
-        if (!activo) return;
-        setViajes(Array.isArray(vjs) ? vjs : []);
-        setUbicaciones(Array.isArray(ubs) ? ubs : []);
-        setEstacionesCliente(Array.isArray(ests) ? ests : []);
-        setClientes(Array.isArray(clis) ? clis : []);
-        setCamiones(Array.isArray(cms) ? cms : []);
-        setChoferes(Array.isArray(chs) ? chs : []);
-        setError("");
-      })
-      .catch((err) => {
-        if (!activo) return;
-        setError(err.message || "No se pudieron cargar los viajes");
-      })
-      .finally(() => {
-        if (activo) setLoading(false);
-      });
-
-    return () => {
-      activo = false;
-    };
-  }, []);
+    cargarTodo();
+  }, [cargarTodo]);
 
   const ubicacionesEmpresa = useMemo(() => {
     const idsEstaciones = new Set(
@@ -1235,10 +1206,10 @@ export default function ViajesPage() {
   );
 
   useEffect(() => {
-    if (!clienteSeleccionado) return;
+    if (!clienteSeleccionado || editandoId) return;
     const tipoCliente = normalizarTipoCobro(clienteSeleccionado.tipo_cobro);
     setPago((prev) => ({ ...prev, tipo_cobro: tipoCliente }));
-  }, [clienteSeleccionado]);
+  }, [clienteSeleccionado, editandoId]);
 
   const importeEstimadoViaje = useMemo(() => {
     if (pago.tipo_cobro === "LITRO") {

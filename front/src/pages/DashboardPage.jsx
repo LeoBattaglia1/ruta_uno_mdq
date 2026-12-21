@@ -13,6 +13,8 @@ import {
   X,
   Save,
   UserCheck,
+  Wrench,
+  MessageSquarePlus,
 } from "lucide-react";
 import { apiRequest } from "../api/client";
 
@@ -46,29 +48,14 @@ function formatearFecha(fecha) {
   return d.toLocaleDateString("es-AR");
 }
 
-function formatearMoneda(valor) {
-  if (valor == null || valor === "") return "$ 0,00";
-  return Number(valor).toLocaleString("es-AR", {
-    style: "currency",
-    currency: "ARS",
-    maximumFractionDigits: 2,
-  });
-}
-
-/**
- * Evalúa un vencimiento:
- * - dias < 0: vencido
- * - dias <= 30 (menos de 1 mes): próximo a vencer -> titila
- * - dias > 30: ok
- */
 function evaluarVencimiento(fecha) {
   if (!fecha) {
     return {
       estado: "none",
       texto: "Sin fecha",
       titila: false,
-      dotClass: "bg-slate-300",
       textClass: "text-slate-500",
+      dias: null,
     };
   }
 
@@ -78,8 +65,8 @@ function evaluarVencimiento(fecha) {
       estado: "none",
       texto: String(fecha).slice(0, 10),
       titila: false,
-      dotClass: "bg-slate-300",
       textClass: "text-slate-500",
+      dias: null,
     };
   }
 
@@ -94,8 +81,6 @@ function evaluarVencimiento(fecha) {
       estado: "vencido",
       texto: `Vencido (${formatearFecha(fecha)})`,
       titila: true,
-      dotClass: "bg-rose-600 animate-ping",
-      staticDotClass: "bg-rose-600",
       textClass: "text-rose-700 font-extrabold",
       dias,
     };
@@ -106,8 +91,6 @@ function evaluarVencimiento(fecha) {
       estado: "proximo",
       texto: `En ${dias}d (${formatearFecha(fecha)})`,
       titila: true,
-      dotClass: "bg-amber-500 animate-ping",
-      staticDotClass: "bg-amber-500",
       textClass: "text-amber-800 font-extrabold",
       dias,
     };
@@ -117,9 +100,7 @@ function evaluarVencimiento(fecha) {
     estado: "ok",
     texto: formatearFecha(fecha),
     titila: false,
-    dotClass: "bg-emerald-500",
-    staticDotClass: "bg-emerald-500",
-    textClass: "text-slate-700 font-semibold",
+    textClass: "text-emerald-700 font-semibold",
     dias,
   };
 }
@@ -169,13 +150,30 @@ function crearFormCombustibleInicial(camionId = "", choferId = "") {
   };
 }
 
-function crearFormAdelantoInicial(choferId = "") {
+function crearFormChoferInicial(choferId = "") {
   return {
     chofer_id: choferId ? String(choferId) : "",
+    tipo: "ADELANTO", // 'ADELANTO' | 'VIATICO' | 'SUELDO'
     fecha: hoyISO(),
-    tipo: "ADELANTO",
     monto: "",
     dias: "",
+    periodo: mesActualISO(),
+    observaciones: "",
+  };
+}
+
+function crearFormMantenimientoInicial(camionId = "", tipo = "SERVICE") {
+  return {
+    camion_id: camionId ? String(camionId) : "",
+    tipo, // 'SERVICE' | 'REPARACION'
+    fecha: hoyISO(),
+    proveedor_modo: "CATALOGO",
+    proveedor_id: "",
+    proveedor_nombre_libre: "",
+    kilometros: "",
+    proximo_service_km: "",
+    detalle: "",
+    costo: "",
     observaciones: "",
   };
 }
@@ -189,56 +187,77 @@ export default function DashboardPage() {
   const [viajes, setViajes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [avisoOk, setAvisoOk] = useState("");
 
-  // Modal Cargar Combustible (igual a FlotaPage)
+  // Modal Cargar Combustible
   const [modalCombustibleOpen, setModalCombustibleOpen] = useState(false);
   const [formCombustible, setFormCombustible] = useState(() =>
     crearFormCombustibleInicial(),
   );
-  const [mostrarObservacionCombustible, setMostrarObservacionCombustible] =
-    useState(false);
+  const [mostrarObsCombustible, setMostrarObsCombustible] = useState(false);
   const [guardandoCombustible, setGuardandoCombustible] = useState(false);
   const [errorCombustible, setErrorCombustible] = useState("");
 
-  // Modal Cargar Adelanto a Chofer
-  const [modalAdelantoOpen, setModalAdelantoOpen] = useState(false);
-  const [formAdelanto, setFormAdelanto] = useState(() =>
-    crearFormAdelantoInicial(),
+  // Modal Service / Mantenimiento rápido
+  const [modalMantOpen, setModalMantOpen] = useState(false);
+  const [formMant, setFormMant] = useState(() =>
+    crearFormMantenimientoInicial(),
   );
-  const [guardandoAdelanto, setGuardandoAdelanto] = useState(false);
-  const [errorAdelanto, setErrorAdelanto] = useState("");
-  const [avisoOk, setAvisoOk] = useState("");
+  const [mostrarObsMant, setMostrarObsMant] = useState(false);
+  const [guardandoMant, setGuardandoMant] = useState(false);
+  const [errorMant, setErrorMant] = useState("");
+
+  // Modal Choferes (Adelanto / Viático / Sueldo)
+  const [modalChoferOpen, setModalChoferOpen] = useState(false);
+  const [formChofer, setFormChofer] = useState(() => crearFormChoferInicial());
+  const [mostrarObsChofer, setMostrarObsChofer] = useState(false);
+  const [guardandoChofer, setGuardandoChofer] = useState(false);
+  const [errorChofer, setErrorChofer] = useState("");
+
+  // Modal Pago / Renovación exclusiva de alerta (VTV / SEGURO / HABILITACION)
+  const [modalAlertaOpen, setModalAlertaOpen] = useState(false);
+  const [alertaTipo, setAlertaTipo] = useState("VTV");
+  const [alertaCandidatos, setAlertaCandidatos] = useState([]);
+  const [formAlerta, setFormAlerta] = useState({
+    camion_id: "",
+    nueva_fecha: "",
+    fecha_pago: hoyISO(),
+    importe: "",
+    metodo_pago: "TRANSFERENCIA",
+    numero_referencia: "",
+    observaciones: "",
+  });
+  const [mostrarObsAlerta, setMostrarObsAlerta] = useState(false);
+  const [guardandoAlerta, setGuardandoAlerta] = useState(false);
+  const [errorAlerta, setErrorAlerta] = useState("");
+
+  const cargarDatos = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const [cms, chs, clis, ests, provs, vjs] = await Promise.all([
+        apiRequest("/flota/camiones").catch(() => []),
+        apiRequest("/flota/choferes").catch(() => []),
+        apiRequest("/catalogos/clientes").catch(() => []),
+        apiRequest("/catalogos/estaciones-cliente").catch(() => []),
+        apiRequest("/catalogos/proveedores").catch(() => []),
+        apiRequest("/viajes").catch(() => []),
+      ]);
+      setCamiones(Array.isArray(cms) ? cms : []);
+      setChoferes(Array.isArray(chs) ? chs : []);
+      setClientes(Array.isArray(clis) ? clis : []);
+      setEstaciones(Array.isArray(ests) ? ests : []);
+      setProveedores(Array.isArray(provs) ? provs : []);
+      setViajes(Array.isArray(vjs) ? vjs : []);
+    } catch (err) {
+      setError(err.message || "No se pudieron cargar los datos del panel");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    let activo = true;
-    Promise.all([
-      apiRequest("/flota/camiones").catch(() => []),
-      apiRequest("/flota/choferes").catch(() => []),
-      apiRequest("/catalogos/clientes").catch(() => []),
-      apiRequest("/catalogos/estaciones-cliente").catch(() => []),
-      apiRequest("/catalogos/proveedores").catch(() => []),
-      apiRequest("/viajes").catch(() => []),
-    ])
-      .then(([cms, chs, clis, ests, provs, vjs]) => {
-        if (!activo) return;
-        setCamiones(Array.isArray(cms) ? cms : []);
-        setChoferes(Array.isArray(chs) ? chs : []);
-        setClientes(Array.isArray(clis) ? clis : []);
-        setEstaciones(Array.isArray(ests) ? ests : []);
-        setProveedores(Array.isArray(provs) ? provs : []);
-        setViajes(Array.isArray(vjs) ? vjs : []);
-      })
-      .catch((err) => {
-        if (!activo) return;
-        setError(err.message || "No se pudieron cargar los datos del panel");
-      })
-      .finally(() => {
-        if (activo) setLoading(false);
-      });
-
-    return () => {
-      activo = false;
-    };
+    cargarDatos();
   }, []);
 
   const camionesActivos = useMemo(
@@ -278,59 +297,52 @@ export default function DashboardPage() {
     );
   }, [estaciones, formCombustible.cliente_id]);
 
-  // Alertas separadas de VTV, Seguro y Habilitación en flota activa
+  const proveedoresServicio = useMemo(
+    () =>
+      proveedores.filter(
+        (p) =>
+          Number(p.activo ?? 1) === 1 &&
+          String(p.rubro || "").toUpperCase() !== "ESTACION_SERVICIO",
+      ),
+    [proveedores],
+  );
+
   const alertasFlota = useMemo(() => {
-    const vtvItems = [];
-    const seguroItems = [];
-    const habilitacionItems = [];
+    const buildGrupo = (campo) => {
+      const enAlerta = [];
+      let hayVencido = false;
+      let hayProximo = false;
 
-    for (const cm of camionesActivos) {
-      const evVtv = evaluarVencimiento(cm.vencimiento_vtv);
-      if (evVtv.estado === "vencido" || evVtv.estado === "proximo") {
-        vtvItems.push({ id: cm.id, patente: cm.patente, ...evVtv });
+      for (const cm of camionesActivos) {
+        const ev = evaluarVencimiento(cm[campo]);
+        if (ev.estado === "vencido") hayVencido = true;
+        if (ev.estado === "proximo") hayProximo = true;
+        if (ev.estado === "vencido" || ev.estado === "proximo") {
+          enAlerta.push({
+            id: cm.id,
+            patente: cm.patente,
+            fechaActual: cm[campo] ? String(cm[campo]).slice(0, 10) : "",
+            ...ev,
+          });
+        }
       }
 
-      const evSeg = evaluarVencimiento(cm.vencimiento_seguro);
-      if (evSeg.estado === "vencido" || evSeg.estado === "proximo") {
-        seguroItems.push({ id: cm.id, patente: cm.patente, ...evSeg });
-      }
-
-      const evHab = evaluarVencimiento(cm.vencimiento_habilitacion);
-      if (evHab.estado === "vencido" || evHab.estado === "proximo") {
-        habilitacionItems.push({ id: cm.id, patente: cm.patente, ...evHab });
-      }
-    }
-
-    const vtvTitila = vtvItems.some((i) => i.titila);
-    const seguroTitila = seguroItems.some((i) => i.titila);
-    const habTitila = habilitacionItems.some((i) => i.titila);
-
-    const estadoGrupo = (items) => {
-      if (items.some((i) => i.estado === "vencido")) return "vencido";
-      if (items.some((i) => i.estado === "proximo")) return "proximo";
-      return "ok";
+      const estado = hayVencido ? "vencido" : hayProximo ? "proximo" : "ok";
+      return {
+        items: enAlerta,
+        titila: hayVencido || hayProximo,
+        estado,
+        puedePagar: enAlerta.length > 0,
+      };
     };
 
     return {
-      vtv: {
-        items: vtvItems,
-        titila: vtvTitila,
-        estado: estadoGrupo(vtvItems),
-      },
-      seguro: {
-        items: seguroItems,
-        titila: seguroTitila,
-        estado: estadoGrupo(seguroItems),
-      },
-      habilitacion: {
-        items: habilitacionItems,
-        titila: habTitila,
-        estado: estadoGrupo(habilitacionItems),
-      },
+      vtv: buildGrupo("vencimiento_vtv"),
+      seguro: buildGrupo("vencimiento_seguro"),
+      habilitacion: buildGrupo("vencimiento_habilitacion"),
     };
   }, [camionesActivos]);
 
-  // Alertas de vencimiento de licencia de choferes (titila a menos de 1 mes / vencida)
   const alertasLicencias = useMemo(() => {
     const items = [];
     for (const ch of choferesActivos) {
@@ -354,11 +366,9 @@ export default function DashboardPage() {
     };
   }, [choferesActivos]);
 
-  // Litros transportados y facturación estimada del mes actual desde viajes
   const resumenMes = useMemo(() => {
     const mes = mesActualISO();
     let litros = 0;
-    let facturacion = 0;
 
     for (const v of viajes) {
       const refMes = String(
@@ -375,19 +385,11 @@ export default function DashboardPage() {
           }
         }
       }
-
-      if (v.importe_estimado != null) {
-        facturacion += Number(v.importe_estimado) || 0;
-      }
     }
 
-    return {
-      litros: Number(litros.toFixed(2)),
-      facturacion: Number(facturacion.toFixed(2)),
-    };
+    return { litros: Number(litros.toFixed(2)) };
   }, [viajes]);
 
-  // Viajes Programados y en Proceso del módulo de viajes
   const viajesActivosYProgramados = useMemo(() => {
     return viajes
       .filter((v) => {
@@ -413,7 +415,7 @@ export default function DashboardPage() {
     setFormCombustible(
       crearFormCombustibleInicial(camionIdDefecto, choferIdDefecto),
     );
-    setMostrarObservacionCombustible(false);
+    setMostrarObsCombustible(false);
     setErrorCombustible("");
     setModalCombustibleOpen(true);
   };
@@ -500,38 +502,39 @@ export default function DashboardPage() {
 
     setGuardandoCombustible(true);
     try {
-      const payload = {
-        camion_id: Number(formCombustible.camion_id),
-        chofer_id: formCombustible.chofer_id
-          ? Number(formCombustible.chofer_id)
-          : null,
-        cliente_id: formCombustible.cliente_id
-          ? Number(formCombustible.cliente_id)
-          : null,
-        estacion_cliente_id: formCombustible.estacion_cliente_id
-          ? Number(formCombustible.estacion_cliente_id)
-          : null,
-        ubicacion_id: formCombustible.ubicacion_id
-          ? Number(formCombustible.ubicacion_id)
-          : null,
-        proveedor_id: formCombustible.proveedor_id
-          ? Number(formCombustible.proveedor_id)
-          : null,
-        fecha: formCombustible.fecha || hoyISO(),
-        numero_remito: formCombustible.numero_remito.trim() || null,
-        litros: Number(formCombustible.litros),
-        importe: Number(formCombustible.importe),
-        kilometros: formCombustible.kilometros
-          ? Number(formCombustible.kilometros)
-          : null,
-        observaciones: mostrarObservacionCombustible
-          ? formCombustible.observaciones.trim() || null
-          : null,
-      };
-
       await apiRequest("/flota/consumos", {
         method: "POST",
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          camion_id: Number(formCombustible.camion_id),
+          chofer_id: formCombustible.chofer_id
+            ? Number(formCombustible.chofer_id)
+            : null,
+          cliente_id: formCombustible.cliente_id
+            ? Number(formCombustible.cliente_id)
+            : null,
+          estacion_cliente_id: formCombustible.estacion_cliente_id
+            ? Number(formCombustible.estacion_cliente_id)
+            : null,
+          ubicacion_id: formCombustible.ubicacion_id
+            ? Number(formCombustible.ubicacion_id)
+            : null,
+          proveedor_id: formCombustible.proveedor_id
+            ? Number(formCombustible.proveedor_id)
+            : null,
+          fecha: formCombustible.fecha || hoyISO(),
+          numero_remito: formCombustible.numero_remito.trim() || null,
+          litros: Number(formCombustible.litros),
+          importe:
+            formCombustible.importe !== ""
+              ? Number(formCombustible.importe)
+              : 0,
+          kilometros: formCombustible.kilometros
+            ? Number(formCombustible.kilometros)
+            : null,
+          observaciones: mostrarObsCombustible
+            ? formCombustible.observaciones.trim() || null
+            : null,
+        }),
       });
 
       setModalCombustibleOpen(false);
@@ -545,46 +548,207 @@ export default function DashboardPage() {
     }
   };
 
-  // Handlers Modal Adelanto Chofer
-  const abrirModalAdelanto = () => {
-    const primerChofer = choferesActivos[0] || null;
-    setFormAdelanto(
-      crearFormAdelantoInicial(primerChofer ? String(primerChofer.id) : ""),
+  // Modal Service / Mantenimiento
+  const abrirModalMantenimiento = () => {
+    const primerCamion = camionesActivos[0] || null;
+    setFormMant(
+      crearFormMantenimientoInicial(
+        primerCamion ? String(primerCamion.id) : "",
+        "SERVICE",
+      ),
     );
-    setErrorAdelanto("");
-    setModalAdelantoOpen(true);
+    setMostrarObsMant(false);
+    setErrorMant("");
+    setModalMantOpen(true);
   };
 
-  const handleCrearAdelantoModal = async (e) => {
+  const handleGuardarMantenimiento = async (e) => {
     e.preventDefault();
-    setErrorAdelanto("");
-
-    if (!formAdelanto.chofer_id) {
-      setErrorAdelanto("Seleccioná un chofer");
+    setErrorMant("");
+    if (!formMant.camion_id) {
+      setErrorMant("Seleccioná un camión");
       return;
     }
 
-    setGuardandoAdelanto(true);
+    setGuardandoMant(true);
     try {
-      const payload = {
-        fecha: formAdelanto.fecha || hoyISO(),
-        tipo: formAdelanto.tipo || "ADELANTO",
-        monto: Number(formAdelanto.monto || 0),
-        dias: formAdelanto.dias ? Number(formAdelanto.dias) : 0,
-        observaciones: formAdelanto.observaciones.trim() || null,
-      };
+      const esOtro = formMant.proveedor_modo === "OTRO";
+      const esService = formMant.tipo === "SERVICE";
 
-      await apiRequest(`/flota/choferes/${formAdelanto.chofer_id}/novedades`, {
+      const creado = await apiRequest("/flota/services", {
         method: "POST",
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          camion_id: Number(formMant.camion_id),
+          tipo: formMant.tipo,
+          fecha: formMant.fecha || hoyISO(),
+          proveedor_id:
+            !esOtro && formMant.proveedor_id
+              ? Number(formMant.proveedor_id)
+              : null,
+          proveedor_nombre_libre: esOtro
+            ? formMant.proveedor_nombre_libre.trim() || null
+            : null,
+          kilometros:
+            esService && formMant.kilometros
+              ? Number(formMant.kilometros)
+              : null,
+          proximo_service_km:
+            esService && formMant.proximo_service_km
+              ? Number(formMant.proximo_service_km)
+              : null,
+          detalle: formMant.detalle.trim(),
+          costo: formMant.costo !== "" ? Number(formMant.costo) : 0,
+          observaciones: mostrarObsMant
+            ? formMant.observaciones.trim() || null
+            : null,
+        }),
       });
 
-      setModalAdelantoOpen(false);
-      setAvisoOk("Adelanto registrado correctamente.");
+      if (creado?.proveedor_creado?.id) {
+        const provsActualizados = await apiRequest(
+          "/catalogos/proveedores",
+        ).catch(() => null);
+        if (Array.isArray(provsActualizados)) {
+          setProveedores(provsActualizados);
+        }
+      }
+
+      setModalMantOpen(false);
+      setAvisoOk(
+        esService
+          ? "Service registrado correctamente."
+          : "Mantenimiento / reparación registrado correctamente.",
+      );
     } catch (err) {
-      setErrorAdelanto(err.message || "No se pudo registrar el adelanto");
+      setErrorMant(err.message || "No se pudo guardar el registro");
     } finally {
-      setGuardandoAdelanto(false);
+      setGuardandoMant(false);
+    }
+  };
+
+  // Modal Choferes (Adelanto / Viático / Sueldo)
+  const abrirModalChofer = () => {
+    const primerChofer = choferesActivos[0] || null;
+    setFormChofer(
+      crearFormChoferInicial(primerChofer ? String(primerChofer.id) : ""),
+    );
+    setMostrarObsChofer(false);
+    setErrorChofer("");
+    setModalChoferOpen(true);
+  };
+
+  const handleGuardarChofer = async (e) => {
+    e.preventDefault();
+    setErrorChofer("");
+    if (!formChofer.chofer_id) {
+      setErrorChofer("Seleccioná un chofer");
+      return;
+    }
+
+    setGuardandoChofer(true);
+    try {
+      const obsPartes = [];
+      if (formChofer.tipo === "SUELDO" && formChofer.periodo) {
+        obsPartes.push(`Período ${formChofer.periodo}`);
+      }
+      if (mostrarObsChofer && formChofer.observaciones.trim()) {
+        obsPartes.push(formChofer.observaciones.trim());
+      }
+
+      await apiRequest(`/flota/choferes/${formChofer.chofer_id}/novedades`, {
+        method: "POST",
+        body: JSON.stringify({
+          fecha: formChofer.fecha || hoyISO(),
+          tipo: formChofer.tipo,
+          monto: Number(formChofer.monto || 0),
+          dias:
+            formChofer.tipo === "VIATICO" && formChofer.dias
+              ? Number(formChofer.dias)
+              : 0,
+          observaciones: obsPartes.length ? obsPartes.join(" · ") : null,
+        }),
+      });
+
+      setModalChoferOpen(false);
+      setAvisoOk(
+        `${formChofer.tipo === "ADELANTO" ? "Adelanto" : formChofer.tipo === "VIATICO" ? "Viático" : "Sueldo"} registrado correctamente.`,
+      );
+    } catch (err) {
+      setErrorChofer(err.message || "No se pudo guardar el movimiento");
+    } finally {
+      setGuardandoChofer(false);
+    }
+  };
+
+  // Modal Pago exclusivo de alerta (solo si hay unidades en amarillo o rojo)
+  const abrirModalAlerta = (tipo, grupo) => {
+    if (!grupo?.puedePagar || grupo.items.length === 0) return;
+    const primero = grupo.items[0];
+    setAlertaTipo(tipo);
+    setAlertaCandidatos(grupo.items);
+    setFormAlerta({
+      camion_id: String(primero.id),
+      nueva_fecha: primero.fechaActual || "",
+      fecha_pago: hoyISO(),
+      importe: "",
+      metodo_pago: "TRANSFERENCIA",
+      numero_referencia: "",
+      observaciones: "",
+    });
+    setMostrarObsAlerta(false);
+    setErrorAlerta("");
+    setModalAlertaOpen(true);
+  };
+
+  const handleConfirmarPagoAlerta = async (e) => {
+    e.preventDefault();
+    if (!formAlerta.camion_id) return;
+    setErrorAlerta("");
+    setGuardandoAlerta(true);
+
+    try {
+      const importeNum =
+        formAlerta.importe !== "" ? Number(formAlerta.importe) : 0;
+
+      const resp = await apiRequest(
+        `/flota/camiones/${formAlerta.camion_id}/renovar-vencimiento`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            tipo: alertaTipo,
+            nueva_fecha: formAlerta.nueva_fecha,
+            fecha_pago: formAlerta.fecha_pago || hoyISO(),
+            importe: importeNum,
+            metodo_pago: formAlerta.metodo_pago,
+            numero_referencia:
+              formAlerta.metodo_pago === "ECHEQ"
+                ? formAlerta.numero_referencia.trim() || null
+                : null,
+            observaciones: mostrarObsAlerta
+              ? formAlerta.observaciones.trim() || null
+              : null,
+          }),
+        },
+      );
+
+      if (resp?.camion) {
+        setCamiones((prev) =>
+          prev.map((c) =>
+            Number(c.id) === Number(resp.camion.id) ? resp.camion : c,
+          ),
+        );
+      } else {
+        await cargarDatos();
+      }
+
+      setModalAlertaOpen(false);
+      setAvisoOk(
+        `${alertaTipo} actualizada y ${importeNum > 0 ? "registrada como PAGADA." : "sin movimiento de caja."}`,
+      );
+    } catch (err) {
+      setErrorAlerta(err.message || "No se pudo registrar el pago");
+    } finally {
+      setGuardandoAlerta(false);
     }
   };
 
@@ -610,7 +774,7 @@ export default function DashboardPage() {
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5 auto-rows-min">
-        {/* Bento 1: Control de flota y logística + Cargar combustible */}
+        {/* Bento 1: Control de flota y logística */}
         <div className="group relative overflow-hidden md:col-span-2 xl:col-span-3 rounded-3xl bg-gradient-to-br from-sky-600 via-blue-600 to-indigo-700 text-white p-6 sm:p-7 shadow-[0_14px_30px_rgba(2,132,199,0.28)] flex flex-col justify-between gap-6 transition-all duration-300 hover:shadow-[0_18px_36px_rgba(2,132,199,0.36)]">
           <div className="pointer-events-none absolute -right-12 -top-12 w-56 h-56 rounded-full bg-white/15 blur-2xl transition-transform duration-700 group-hover:scale-125" />
           <div className="pointer-events-none absolute right-24 -bottom-16 w-44 h-44 rounded-full bg-cyan-300/20 blur-2xl animate-pulse" />
@@ -649,17 +813,18 @@ export default function DashboardPage() {
               Cargar combustible
             </button>
 
-            <Link
-              to="/flota"
-              className="inline-flex items-center gap-2 px-4 py-3 rounded-2xl bg-white/15 hover:bg-white/25 border border-white/25 text-white font-semibold text-sm backdrop-blur-xs hover:-translate-y-0.5 transition-all duration-200"
+            <button
+              type="button"
+              onClick={abrirModalMantenimiento}
+              className="inline-flex items-center gap-2 px-4 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm shadow-md hover:-translate-y-0.5 active:scale-95 transition-all duration-200 cursor-pointer"
             >
-              <Fuel className="w-4 h-4" />
-              Flota y consumos
-            </Link>
+              <Wrench className="w-4 h-4" />
+              Service y mantenimiento
+            </button>
           </div>
         </div>
 
-        {/* Bento 2: Vencimientos y Alertas separados */}
+        {/* Bento 2: Vencimientos y Alertas */}
         <div className="xl:row-span-2 rounded-3xl bg-gradient-to-b from-amber-50 via-white to-orange-50/70 border border-amber-200/80 shadow-xs p-5 flex flex-col justify-between gap-4 transition-all duration-300 hover:-translate-y-1 hover:shadow-md">
           <div>
             <div className="flex items-center justify-between mb-4">
@@ -679,8 +844,17 @@ export default function DashboardPage() {
             </div>
 
             <div className="space-y-2.5">
-              {/* VTV (titila si falta menos de 1 mes o está vencida) */}
-              <div className="p-3 rounded-2xl bg-white/95 border border-amber-200/80 shadow-2xs space-y-1">
+              {/* VTV Flota (botón solo si hay alertas) */}
+              <button
+                type="button"
+                disabled={!alertasFlota.vtv.puedePagar}
+                onClick={() => abrirModalAlerta("VTV", alertasFlota.vtv)}
+                className={`w-full text-left p-3 rounded-2xl bg-white/95 border shadow-2xs space-y-1 transition ${
+                  alertasFlota.vtv.puedePagar
+                    ? "border-amber-300 hover:bg-amber-50/60 cursor-pointer"
+                    : "border-emerald-200/80 cursor-default"
+                }`}
+              >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 text-sky-600 shrink-0" />
@@ -693,7 +867,7 @@ export default function DashboardPage() {
                     estado={alertasFlota.vtv.estado}
                   />
                 </div>
-                {alertasFlota.vtv.items.length > 0 && (
+                {alertasFlota.vtv.items.length > 0 ? (
                   <div className="pl-6 space-y-0.5 text-[11px]">
                     {alertasFlota.vtv.items.map((item) => (
                       <p key={item.id} className={item.textClass}>
@@ -701,11 +875,24 @@ export default function DashboardPage() {
                       </p>
                     ))}
                   </div>
+                ) : (
+                  <p className="pl-6 text-[11px] text-emerald-700 font-semibold">
+                    Todo al día
+                  </p>
                 )}
-              </div>
+              </button>
 
-              {/* Seguro */}
-              <div className="p-3 rounded-2xl bg-white/95 border border-amber-200/80 shadow-2xs space-y-1">
+              {/* Seguro Flota (botón solo si hay alertas) */}
+              <button
+                type="button"
+                disabled={!alertasFlota.seguro.puedePagar}
+                onClick={() => abrirModalAlerta("SEGURO", alertasFlota.seguro)}
+                className={`w-full text-left p-3 rounded-2xl bg-white/95 border shadow-2xs space-y-1 transition ${
+                  alertasFlota.seguro.puedePagar
+                    ? "border-amber-300 hover:bg-amber-50/60 cursor-pointer"
+                    : "border-emerald-200/80 cursor-default"
+                }`}
+              >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0" />
@@ -718,7 +905,7 @@ export default function DashboardPage() {
                     estado={alertasFlota.seguro.estado}
                   />
                 </div>
-                {alertasFlota.seguro.items.length > 0 && (
+                {alertasFlota.seguro.items.length > 0 ? (
                   <div className="pl-6 space-y-0.5 text-[11px]">
                     {alertasFlota.seguro.items.map((item) => (
                       <p key={item.id} className={item.textClass}>
@@ -726,11 +913,26 @@ export default function DashboardPage() {
                       </p>
                     ))}
                   </div>
+                ) : (
+                  <p className="pl-6 text-[11px] text-emerald-700 font-semibold">
+                    Todo al día
+                  </p>
                 )}
-              </div>
+              </button>
 
-              {/* Habilitación (titila si falta menos de 1 mes o está vencida) */}
-              <div className="p-3 rounded-2xl bg-white/95 border border-amber-200/80 shadow-2xs space-y-1">
+              {/* Habilitación (botón solo si hay alertas) */}
+              <button
+                type="button"
+                disabled={!alertasFlota.habilitacion.puedePagar}
+                onClick={() =>
+                  abrirModalAlerta("HABILITACION", alertasFlota.habilitacion)
+                }
+                className={`w-full text-left p-3 rounded-2xl bg-white/95 border shadow-2xs space-y-1 transition ${
+                  alertasFlota.habilitacion.puedePagar
+                    ? "border-amber-300 hover:bg-amber-50/60 cursor-pointer"
+                    : "border-emerald-200/80 cursor-default"
+                }`}
+              >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -743,7 +945,7 @@ export default function DashboardPage() {
                     estado={alertasFlota.habilitacion.estado}
                   />
                 </div>
-                {alertasFlota.habilitacion.items.length > 0 && (
+                {alertasFlota.habilitacion.items.length > 0 ? (
                   <div className="pl-6 space-y-0.5 text-[11px]">
                     {alertasFlota.habilitacion.items.map((item) => (
                       <p key={item.id} className={item.textClass}>
@@ -751,10 +953,14 @@ export default function DashboardPage() {
                       </p>
                     ))}
                   </div>
+                ) : (
+                  <p className="pl-6 text-[11px] text-emerald-700 font-semibold">
+                    Todo al día
+                  </p>
                 )}
-              </div>
+              </button>
 
-              {/* Licencia Choferes (titila si falta menos de 1 mes o está vencida) */}
+              {/* Licencia Choferes (solo alerta informativa) */}
               <div className="p-3 rounded-2xl bg-white/95 border border-amber-200/80 shadow-2xs space-y-1">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -768,7 +974,7 @@ export default function DashboardPage() {
                     estado={alertasLicencias.estado}
                   />
                 </div>
-                {alertasLicencias.items.length > 0 && (
+                {alertasLicencias.items.length > 0 ? (
                   <div className="pl-6 space-y-0.5 text-[11px]">
                     {alertasLicencias.items.map((item) => (
                       <p key={item.id} className={item.textClass}>
@@ -776,20 +982,17 @@ export default function DashboardPage() {
                       </p>
                     ))}
                   </div>
+                ) : (
+                  <p className="pl-6 text-[11px] text-emerald-700 font-semibold">
+                    Todo al día
+                  </p>
                 )}
               </div>
             </div>
           </div>
-
-          <Link
-            to="/choferes"
-            className="w-full py-2.5 px-4 rounded-2xl text-xs font-bold text-white bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 shadow-xs text-center transition-all duration-200 hover:shadow-md"
-          >
-            Ver choferes
-          </Link>
         </div>
 
-        {/* Bento 3: Métrica Combustible / Litros Transportados */}
+        {/* Bento 3: Litros Transportados */}
         <Link
           to="/datos"
           className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-cyan-500 via-sky-600 to-blue-700 text-white p-5 flex flex-col justify-between shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-lg hover:shadow-sky-500/25"
@@ -816,36 +1019,33 @@ export default function DashboardPage() {
           </div>
         </Link>
 
-        {/* Bento 4: Cargar adelanto a choferes */}
+        {/* Bento 4: Choferes (sin caja ni dinero) */}
         <div className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-500 via-teal-600 to-cyan-700 text-white p-5 flex flex-col justify-between shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-lg hover:shadow-teal-500/25">
           <div className="flex items-center justify-between">
             <div className="w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center">
               <Wallet className="w-5 h-5 text-white" />
             </div>
-            <Link
-              to="/finanzas"
-              className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-white/20 hover:bg-white/30 text-white transition"
-            >
-              Caja · {formatearMoneda(resumenMes.facturacion)}
-            </Link>
+            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-white/20 text-white">
+              {choferesActivos.length} activos
+            </span>
           </div>
 
           <div className="mt-5 space-y-3">
             <div>
               <p className="text-xs font-bold uppercase tracking-wider text-emerald-100">
-                Choferes
+                Personal
               </p>
-              <p className="text-lg font-extrabold tracking-tight mt-0.5">
-                Adelanto a chofer
+              <p className="text-xl font-extrabold tracking-tight mt-0.5">
+                Choferes
               </p>
             </div>
 
             <button
               type="button"
-              onClick={abrirModalAdelanto}
-              className="w-full py-2 px-3 rounded-2xl bg-white text-teal-900 hover:bg-emerald-50 font-bold text-xs shadow-sm transition cursor-pointer"
+              onClick={abrirModalChofer}
+              className="w-full py-2.5 px-3 rounded-2xl bg-white text-teal-900 hover:bg-emerald-50 font-bold text-xs shadow-sm transition cursor-pointer"
             >
-              + Cargar adelanto
+              Choferes
             </button>
           </div>
         </div>
@@ -877,7 +1077,7 @@ export default function DashboardPage() {
           </div>
         </Link>
 
-        {/* Bento 6: Tabla de Viajes Programados y en Proceso desde /viajes */}
+        {/* Bento 6: Viajes Programados y en Proceso */}
         <div className="neuro-surface md:col-span-2 xl:col-span-4 rounded-3xl p-5 sm:p-6">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2.5">
@@ -990,7 +1190,7 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Modal Cargar Combustible (igual al del módulo de flota) */}
+      {/* Modal Cargar combustible */}
       {modalCombustibleOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
@@ -1002,7 +1202,7 @@ export default function DashboardPage() {
               <button
                 type="button"
                 onClick={() => setModalCombustibleOpen(false)}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1154,12 +1354,12 @@ export default function DashboardPage() {
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Precio / Importe $ *
+                    Importe $
                   </label>
                   <input
                     type="number"
                     step="0.01"
-                    required
+                    min="0"
                     value={formCombustible.importe}
                     onChange={(e) =>
                       setFormCombustible({
@@ -1208,26 +1408,25 @@ export default function DashboardPage() {
                 </div>
               </div>
 
-              {!mostrarObservacionCombustible ? (
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => setMostrarObservacionCombustible(true)}
-                    className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
-                  >
-                    + Agregar observación
-                  </button>
-                </div>
+              {!mostrarObsCombustible ? (
+                <button
+                  type="button"
+                  onClick={() => setMostrarObsCombustible(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+                >
+                  <MessageSquarePlus className="w-3.5 h-3.5" />
+                  Agregar observación
+                </button>
               ) : (
-                <div>
-                  <div className="flex items-center justify-between mb-1">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
                     <label className="block text-xs font-semibold text-slate-600">
                       Observación
                     </label>
                     <button
                       type="button"
                       onClick={() => {
-                        setMostrarObservacionCombustible(false);
+                        setMostrarObsCombustible(false);
                         setFormCombustible((prev) => ({
                           ...prev,
                           observaciones: "",
@@ -1252,18 +1451,18 @@ export default function DashboardPage() {
                 </div>
               )}
 
-              <div className="pt-2 flex items-center justify-end gap-2">
+              <div className="pt-2 flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setModalCombustibleOpen(false)}
-                  className="px-4 py-2 rounded-2xl text-sm font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  className="px-4 py-2 rounded-2xl text-slate-600 hover:bg-slate-100 cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={guardandoCombustible}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-60 cursor-pointer"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl font-semibold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-60 cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
                   {guardandoCombustible ? "Guardando..." : "Guardar"}
@@ -1274,33 +1473,359 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Modal Cargar Adelanto a Chofer (con selector de chofer) */}
-      {modalAdelantoOpen && (
+      {/* Modal Service y mantenimiento */}
+      {modalMantOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white w-full max-w-md rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-emerald-50/60">
+          <div className="bg-white w-full max-w-xl rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-amber-50/70">
               <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
-                <Wallet className="w-4 h-4 text-emerald-700" />
-                Cargar adelanto / pago
+                <Wrench className="w-4 h-4 text-amber-700" />
+                Service y mantenimiento
               </h2>
               <button
                 type="button"
-                onClick={() => setModalAdelantoOpen(false)}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
+                onClick={() => setModalMantOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <form
-              onSubmit={handleCrearAdelantoModal}
+              onSubmit={handleGuardarMantenimiento}
               className="p-5 space-y-3.5 text-xs sm:text-sm"
             >
-              {errorAdelanto && (
+              {errorMant && (
                 <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
-                  {errorAdelanto}
+                  {errorMant}
                 </div>
               )}
+
+              <div className="flex gap-2 p-1 rounded-2xl bg-slate-100">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFormMant((prev) => ({ ...prev, tipo: "SERVICE" }))
+                  }
+                  className={`flex-1 py-2 rounded-xl font-bold transition cursor-pointer ${
+                    formMant.tipo === "SERVICE"
+                      ? "bg-white text-amber-900 shadow-xs"
+                      : "text-slate-600"
+                  }`}
+                >
+                  Service
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFormMant((prev) => ({ ...prev, tipo: "REPARACION" }))
+                  }
+                  className={`flex-1 py-2 rounded-xl font-bold transition cursor-pointer ${
+                    formMant.tipo === "REPARACION"
+                      ? "bg-white text-amber-900 shadow-xs"
+                      : "text-slate-600"
+                  }`}
+                >
+                  Mantenimiento / Reparación
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Flota / Camión *
+                  </label>
+                  <select
+                    required
+                    value={formMant.camion_id}
+                    onChange={(e) =>
+                      setFormMant((prev) => ({
+                        ...prev,
+                        camion_id: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white font-semibold"
+                  >
+                    <option value="">Seleccionar camión...</option>
+                    {camionesActivos.map((cm) => (
+                      <option key={cm.id} value={cm.id}>
+                        {cm.patente}{" "}
+                        {cm.marca_modelo ? `· ${cm.marca_modelo}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Fecha *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={formMant.fecha}
+                    onChange={(e) =>
+                      setFormMant((prev) => ({
+                        ...prev,
+                        fecha: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Proveedor / Taller
+                  </label>
+                  <select
+                    value={
+                      formMant.proveedor_modo === "OTRO"
+                        ? "__OTRO__"
+                        : formMant.proveedor_id
+                    }
+                    onChange={(e) => {
+                      if (e.target.value === "__OTRO__") {
+                        setFormMant((prev) => ({
+                          ...prev,
+                          proveedor_modo: "OTRO",
+                          proveedor_id: "",
+                        }));
+                      } else {
+                        setFormMant((prev) => ({
+                          ...prev,
+                          proveedor_modo: "CATALOGO",
+                          proveedor_id: e.target.value,
+                          proveedor_nombre_libre: "",
+                        }));
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white"
+                  >
+                    <option value="">Seleccionar proveedor...</option>
+                    {proveedoresServicio.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.nombre} ({p.rubro})
+                      </option>
+                    ))}
+                    <option value="__OTRO__">Otro proveedor...</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Costo $
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={formMant.costo}
+                    onChange={(e) =>
+                      setFormMant((prev) => ({
+                        ...prev,
+                        costo: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                  />
+                </div>
+              </div>
+
+              {formMant.proveedor_modo === "OTRO" && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Nombre del nuevo proveedor (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Si escribís un nombre, se guarda en proveedores"
+                    value={formMant.proveedor_nombre_libre}
+                    onChange={(e) =>
+                      setFormMant((prev) => ({
+                        ...prev,
+                        proveedor_nombre_libre: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-amber-300"
+                  />
+                </div>
+              )}
+
+              {formMant.tipo === "SERVICE" ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Kilómetros del service
+                    </label>
+                    <input
+                      type="number"
+                      value={formMant.kilometros}
+                      onChange={(e) =>
+                        setFormMant((prev) => ({
+                          ...prev,
+                          kilometros: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Próximo service (KM)
+                    </label>
+                    <input
+                      type="number"
+                      value={formMant.proximo_service_km}
+                      onChange={(e) =>
+                        setFormMant((prev) => ({
+                          ...prev,
+                          proximo_service_km: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                    />
+                  </div>
+                </div>
+              ) : null}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Detalle *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder={
+                    formMant.tipo === "SERVICE"
+                      ? "Ej. Cambio de aceite y filtros"
+                      : "Ej. Cambio de frenos, cubiertas o manguera"
+                  }
+                  value={formMant.detalle}
+                  onChange={(e) =>
+                    setFormMant((prev) => ({
+                      ...prev,
+                      detalle: e.target.value,
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                />
+              </div>
+
+              {!mostrarObsMant ? (
+                <button
+                  type="button"
+                  onClick={() => setMostrarObsMant(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+                >
+                  <MessageSquarePlus className="w-3.5 h-3.5" />
+                  Agregar observación
+                </button>
+              ) : (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-xs font-semibold text-slate-600">
+                      Observación
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMostrarObsMant(false);
+                        setFormMant((prev) => ({ ...prev, observaciones: "" }));
+                      }}
+                      className="text-[11px] text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      Ocultar
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={formMant.observaciones}
+                    onChange={(e) =>
+                      setFormMant((prev) => ({
+                        ...prev,
+                        observaciones: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                  />
+                </div>
+              )}
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalMantOpen(false)}
+                  className="px-4 py-2 rounded-2xl text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={guardandoMant}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl font-semibold bg-amber-500 hover:bg-amber-600 text-white disabled:opacity-60 cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  {guardandoMant ? "Guardando..." : "Guardar"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Choferes: Adelanto / Viático / Sueldo */}
+      {modalChoferOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white w-full max-w-md rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-emerald-50/60">
+              <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
+                <Wallet className="w-4 h-4 text-emerald-700" />
+                Choferes · Movimientos
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalChoferOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleGuardarChofer}
+              className="p-5 space-y-3.5 text-xs sm:text-sm"
+            >
+              {errorChofer && (
+                <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+                  {errorChofer}
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-100">
+                {[
+                  { id: "ADELANTO", label: "Adelanto" },
+                  { id: "VIATICO", label: "Viático" },
+                  { id: "SUELDO", label: "Sueldo" },
+                ].map((op) => (
+                  <button
+                    key={op.id}
+                    type="button"
+                    onClick={() =>
+                      setFormChofer((prev) => ({ ...prev, tipo: op.id }))
+                    }
+                    className={`py-2 rounded-xl font-bold transition cursor-pointer ${
+                      formChofer.tipo === op.id
+                        ? "bg-white text-teal-900 shadow-xs"
+                        : "text-slate-600"
+                    }`}
+                  >
+                    {op.label}
+                  </button>
+                ))}
+              </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">
@@ -1308,12 +1833,12 @@ export default function DashboardPage() {
                 </label>
                 <select
                   required
-                  value={formAdelanto.chofer_id}
+                  value={formChofer.chofer_id}
                   onChange={(e) =>
-                    setFormAdelanto({
-                      ...formAdelanto,
+                    setFormChofer((prev) => ({
+                      ...prev,
                       chofer_id: e.target.value,
-                    })
+                    }))
                   }
                   className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white font-semibold"
                 >
@@ -1334,34 +1859,17 @@ export default function DashboardPage() {
                   <input
                     type="date"
                     required
-                    value={formAdelanto.fecha}
+                    value={formChofer.fecha}
                     onChange={(e) =>
-                      setFormAdelanto({
-                        ...formAdelanto,
+                      setFormChofer((prev) => ({
+                        ...prev,
                         fecha: e.target.value,
-                      })
+                      }))
                     }
                     className="w-full px-3 py-2 rounded-2xl border border-slate-200"
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Concepto *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={formAdelanto.tipo}
-                    onChange={(e) =>
-                      setFormAdelanto({ ...formAdelanto, tipo: e.target.value })
-                    }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
                     Monto $ *
@@ -1370,12 +1878,212 @@ export default function DashboardPage() {
                     type="number"
                     step="0.01"
                     required
-                    value={formAdelanto.monto}
+                    value={formChofer.monto}
                     onChange={(e) =>
-                      setFormAdelanto({
-                        ...formAdelanto,
+                      setFormChofer((prev) => ({
+                        ...prev,
                         monto: e.target.value,
-                      })
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                  />
+                </div>
+              </div>
+
+              {formChofer.tipo === "VIATICO" && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Días de viático
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={formChofer.dias}
+                    onChange={(e) =>
+                      setFormChofer((prev) => ({
+                        ...prev,
+                        dias: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                  />
+                </div>
+              )}
+
+              {formChofer.tipo === "SUELDO" && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Período liquidado
+                  </label>
+                  <input
+                    type="month"
+                    value={formChofer.periodo}
+                    onChange={(e) =>
+                      setFormChofer((prev) => ({
+                        ...prev,
+                        periodo: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                  />
+                </div>
+              )}
+
+              {!mostrarObsChofer ? (
+                <button
+                  type="button"
+                  onClick={() => setMostrarObsChofer(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+                >
+                  <MessageSquarePlus className="w-3.5 h-3.5" />
+                  Agregar observación
+                </button>
+              ) : (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-xs font-semibold text-slate-600">
+                      Observación
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMostrarObsChofer(false);
+                        setFormChofer((prev) => ({
+                          ...prev,
+                          observaciones: "",
+                        }));
+                      }}
+                      className="text-[11px] text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      Ocultar
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={formChofer.observaciones}
+                    onChange={(e) =>
+                      setFormChofer((prev) => ({
+                        ...prev,
+                        observaciones: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                  />
+                </div>
+              )}
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalChoferOpen(false)}
+                  className="px-4 py-2 rounded-2xl text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={guardandoChofer}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl font-semibold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-60 cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  {guardandoChofer ? "Guardando..." : "Guardar"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Pago exclusivo de alerta (VTV / SEGURO / HABILITACION) */}
+      {modalAlertaOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-amber-50/70">
+              <h2 className="text-base font-bold text-slate-800">
+                Renovar y pagar · {alertaTipo}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalAlertaOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleConfirmarPagoAlerta}
+              className="p-5 space-y-3.5 text-xs sm:text-sm"
+            >
+              {errorAlerta && (
+                <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+                  {errorAlerta}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Unidad en alerta *
+                  </label>
+                  <select
+                    required
+                    value={formAlerta.camion_id}
+                    onChange={(e) => {
+                      const idSel = e.target.value;
+                      const cand = alertaCandidatos.find(
+                        (c) => String(c.id) === String(idSel),
+                      );
+                      setFormAlerta((prev) => ({
+                        ...prev,
+                        camion_id: idSel,
+                        nueva_fecha: cand?.fechaActual || "",
+                      }));
+                    }}
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white font-semibold"
+                  >
+                    {alertaCandidatos.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.patente} · {c.texto}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Nuevo vencimiento *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={formAlerta.nueva_fecha}
+                    onChange={(e) =>
+                      setFormAlerta((prev) => ({
+                        ...prev,
+                        nueva_fecha: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Importe abonado $
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={formAlerta.importe}
+                    onChange={(e) =>
+                      setFormAlerta((prev) => ({
+                        ...prev,
+                        importe: e.target.value,
+                      }))
                     }
                     className="w-full px-3 py-2 rounded-2xl border border-slate-200"
                   />
@@ -1383,38 +2091,125 @@ export default function DashboardPage() {
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Observaciones
+                    Fecha pago
                   </label>
                   <input
-                    type="text"
-                    placeholder="Opcional"
-                    value={formAdelanto.observaciones}
+                    type="date"
+                    value={formAlerta.fecha_pago}
                     onChange={(e) =>
-                      setFormAdelanto({
-                        ...formAdelanto,
-                        observaciones: e.target.value,
-                      })
+                      setFormAlerta((prev) => ({
+                        ...prev,
+                        fecha_pago: e.target.value,
+                      }))
                     }
                     className="w-full px-3 py-2 rounded-2xl border border-slate-200"
                   />
                 </div>
               </div>
 
-              <div className="pt-2 flex items-center justify-end gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Medio de pago
+                  </label>
+                  <select
+                    value={formAlerta.metodo_pago}
+                    onChange={(e) =>
+                      setFormAlerta((prev) => ({
+                        ...prev,
+                        metodo_pago: e.target.value,
+                        numero_referencia:
+                          e.target.value === "ECHEQ"
+                            ? prev.numero_referencia
+                            : "",
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white"
+                  >
+                    <option value="TRANSFERENCIA">TRANSFERENCIA</option>
+                    <option value="ECHEQ">ECHEQ</option>
+                    <option value="EFECTIVO">EFECTIVO</option>
+                  </select>
+                </div>
+
+                {formAlerta.metodo_pago === "ECHEQ" && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      N° de ECHEQ
+                    </label>
+                    <input
+                      type="text"
+                      value={formAlerta.numero_referencia}
+                      onChange={(e) =>
+                        setFormAlerta((prev) => ({
+                          ...prev,
+                          numero_referencia: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {!mostrarObsAlerta ? (
                 <button
                   type="button"
-                  onClick={() => setModalAdelantoOpen(false)}
-                  className="px-4 py-2 rounded-2xl text-sm font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  onClick={() => setMostrarObsAlerta(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+                >
+                  <MessageSquarePlus className="w-3.5 h-3.5" />
+                  Agregar observación
+                </button>
+              ) : (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-xs font-semibold text-slate-600">
+                      Observación
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMostrarObsAlerta(false);
+                        setFormAlerta((prev) => ({
+                          ...prev,
+                          observaciones: "",
+                        }));
+                      }}
+                      className="text-[11px] text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      Ocultar
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={formAlerta.observaciones}
+                    onChange={(e) =>
+                      setFormAlerta((prev) => ({
+                        ...prev,
+                        observaciones: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                  />
+                </div>
+              )}
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalAlertaOpen(false)}
+                  className="px-4 py-2 rounded-2xl text-slate-600 hover:bg-slate-100 cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  disabled={guardandoAdelanto}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-60 cursor-pointer"
+                  disabled={guardandoAlerta}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl font-semibold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-60 cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
-                  {guardandoAdelanto ? "Guardando..." : "Guardar"}
+                  {guardandoAlerta ? "Guardando..." : "Guardar y pagar"}
                 </button>
               </div>
             </form>

@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Truck,
   Plus,
-  Search,
   ArrowLeft,
   Calendar,
   Fuel,
@@ -17,8 +16,10 @@ import {
   Gauge,
   History,
   UserCheck,
+  MessageSquarePlus,
 } from "lucide-react";
 import { apiRequest } from "../api/client";
+import Encabezado from "../components/Encabezado";
 
 function hoyISO() {
   return new Date().toISOString().slice(0, 10);
@@ -32,6 +33,16 @@ const EMPTY_CAMION = {
   vencimiento_vtv: "",
   vencimiento_seguro: "",
   vencimiento_habilitacion: "",
+};
+
+const EMPTY_RENOVAR = {
+  tipo: "VTV",
+  nueva_fecha: "",
+  fecha_pago: hoyISO(),
+  importe: "",
+  metodo_pago: "TRANSFERENCIA",
+  numero_referencia: "",
+  observaciones: "",
 };
 
 function crearFormCombustibleInicial(camionId = "", choferId = "") {
@@ -50,15 +61,19 @@ function crearFormCombustibleInicial(camionId = "", choferId = "") {
   };
 }
 
-const EMPTY_SERVICE = {
-  fecha: hoyISO(),
-  tipo: "SERVICE",
-  proveedor_id: "",
-  kilometros: "",
-  proximo_service_km: "",
-  detalle: "",
-  observaciones: "",
-};
+function crearFormMantenimientoInicial(tipo = "SERVICE") {
+  return {
+    fecha: hoyISO(),
+    tipo, // 'SERVICE' | 'REPARACION'
+    proveedor_modo: "CATALOGO",
+    proveedor_id: "",
+    proveedor_nombre_libre: "",
+    kilometros: "",
+    proximo_service_km: "",
+    detalle: "",
+    observaciones: "",
+  };
+}
 
 const ESTILOS_FIGURITA = [
   "from-sky-600 via-blue-600 to-indigo-700 border-sky-300",
@@ -176,6 +191,19 @@ function evaluarVencimientosCamion(camion) {
   };
 }
 
+function BotonAgregarObservacion({ onClick, label = "Agregar observación" }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50 shadow-2xs transition cursor-pointer"
+    >
+      <MessageSquarePlus className="w-3.5 h-3.5" />
+      {label}
+    </button>
+  );
+}
+
 export default function FlotaPage() {
   const [camiones, setCamiones] = useState([]);
   const [choferes, setChoferes] = useState([]);
@@ -187,21 +215,26 @@ export default function FlotaPage() {
   const [services, setServices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [avisoOk, setAvisoOk] = useState("");
 
   const [camionSeleccionadoId, setCamionSeleccionadoId] = useState(null);
-  const [busqueda, setBusqueda] = useState("");
   const [mesFiltro, setMesFiltro] = useState(mesActualISO);
   const [inactivosOpen, setInactivosOpen] = useState(false);
   const dropdownInactivosRef = useRef(null);
 
-  // Modal Camión (incluye renovación de vencimientos)
   const [modalCamionOpen, setModalCamionOpen] = useState(false);
   const [camionEditando, setCamionEditando] = useState(null);
   const [formCamion, setFormCamion] = useState(EMPTY_CAMION);
   const [guardandoCamion, setGuardandoCamion] = useState(false);
   const [errorCamion, setErrorCamion] = useState("");
 
-  // Modal Cargar Combustible desde pantalla principal
+  const [modalRenovarOpen, setModalRenovarOpen] = useState(false);
+  const [formRenovar, setFormRenovar] = useState(EMPTY_RENOVAR);
+  const [mostrarObservacionRenovar, setMostrarObservacionRenovar] =
+    useState(false);
+  const [guardandoRenovacion, setGuardandoRenovacion] = useState(false);
+  const [errorRenovacion, setErrorRenovacion] = useState("");
+
   const [modalCombustibleOpen, setModalCombustibleOpen] = useState(false);
   const [formCombustible, setFormCombustible] = useState(() =>
     crearFormCombustibleInicial(),
@@ -211,13 +244,16 @@ export default function FlotaPage() {
   const [guardandoCombustible, setGuardandoCombustible] = useState(false);
   const [errorCombustible, setErrorCombustible] = useState("");
 
-  // Historial de combustible en detalle de camión
   const [mostrarHistorialCombustible, setMostrarHistorialCombustible] =
     useState(false);
 
-  // Formulario nuevo service en detalle de camión
-  const [mostrarFormService, setMostrarFormService] = useState(false);
-  const [formService, setFormService] = useState(EMPTY_SERVICE);
+  // 'historial' | 'form' | null
+  const [vistaServices, setVistaServices] = useState(null);
+  const [formService, setFormService] = useState(() =>
+    crearFormMantenimientoInicial("SERVICE"),
+  );
+  const [mostrarObservacionService, setMostrarObservacionService] =
+    useState(false);
   const [guardandoService, setGuardandoService] = useState(false);
 
   const cargarDatos = async () => {
@@ -278,16 +314,6 @@ export default function FlotaPage() {
     () => camiones.filter((c) => Number(c.activo ?? 1) === 0),
     [camiones],
   );
-
-  const camionesFiltrados = useMemo(() => {
-    const q = busqueda.trim().toLowerCase();
-    if (!q) return camionesActivos;
-    return camionesActivos.filter((c) => {
-      const patente = String(c.patente || "").toLowerCase();
-      const modelo = String(c.marca_modelo || "").toLowerCase();
-      return patente.includes(q) || modelo.includes(q);
-    });
-  }, [camionesActivos, busqueda]);
 
   const camionActivo = useMemo(
     () =>
@@ -396,7 +422,19 @@ export default function FlotaPage() {
   const seleccionarCamion = (camionId) => {
     setCamionSeleccionadoId(camionId);
     setMostrarHistorialCombustible(false);
-    setMostrarFormService(false);
+    setVistaServices(null);
+    setMostrarObservacionService(false);
+  };
+
+  const abrirFormularioMantenimiento = (tipo) => {
+    if (vistaServices === "form" && formService.tipo === tipo) {
+      setVistaServices(null);
+      setMostrarObservacionService(false);
+      return;
+    }
+    setFormService(crearFormMantenimientoInicial(tipo));
+    setMostrarObservacionService(false);
+    setVistaServices("form");
   };
 
   const abrirNuevoCamion = () => {
@@ -426,6 +464,78 @@ export default function FlotaPage() {
     });
     setErrorCamion("");
     setModalCamionOpen(true);
+  };
+
+  const abrirModalRenovar = (cm) => {
+    setErrorRenovacion("");
+    setFormRenovar({
+      tipo: "VTV",
+      nueva_fecha: cm?.vencimiento_vtv
+        ? String(cm.vencimiento_vtv).slice(0, 10)
+        : "",
+      fecha_pago: hoyISO(),
+      importe: "",
+      metodo_pago: "TRANSFERENCIA",
+      numero_referencia: "",
+      observaciones: "",
+    });
+    setMostrarObservacionRenovar(false);
+    setModalRenovarOpen(true);
+  };
+
+  const handleConfirmarRenovacion = async (e) => {
+    e.preventDefault();
+    if (!camionActivo) return;
+    setErrorRenovacion("");
+    setAvisoOk("");
+    setGuardandoRenovacion(true);
+
+    try {
+      const importeNum =
+        formRenovar.importe !== "" ? Number(formRenovar.importe) : 0;
+
+      const resp = await apiRequest(
+        `/flota/camiones/${camionActivo.id}/renovar-vencimiento`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            tipo: formRenovar.tipo,
+            nueva_fecha: formRenovar.nueva_fecha,
+            fecha_pago: formRenovar.fecha_pago || hoyISO(),
+            importe: importeNum,
+            metodo_pago: formRenovar.metodo_pago,
+            numero_referencia:
+              formRenovar.metodo_pago === "ECHEQ"
+                ? formRenovar.numero_referencia.trim() || null
+                : null,
+            observaciones: mostrarObservacionRenovar
+              ? formRenovar.observaciones.trim() || null
+              : null,
+          }),
+        },
+      );
+
+      if (resp?.camion) {
+        setCamiones((prev) =>
+          prev.map((c) =>
+            Number(c.id) === Number(resp.camion.id) ? resp.camion : c,
+          ),
+        );
+      } else {
+        await cargarDatos();
+      }
+
+      setModalRenovarOpen(false);
+      setAvisoOk(
+        importeNum > 0
+          ? `${formRenovar.tipo} renovada y registrada como PAGADA en compras/gastos y orden de pago.`
+          : `${formRenovar.tipo} renovada sin movimiento de caja.`,
+      );
+    } catch (err) {
+      setErrorRenovacion(err.message || "No se pudo renovar el vencimiento");
+    } finally {
+      setGuardandoRenovacion(false);
+    }
   };
 
   const abrirModalCombustible = () => {
@@ -622,7 +732,7 @@ export default function FlotaPage() {
       setModalCombustibleOpen(false);
     } catch (err) {
       setErrorCombustible(
-        err.message || "No se pudo registrar el movimiento de combustible",
+        err.message || "No se pudo registrar la carga de combustible",
       );
     } finally {
       setGuardandoCombustible(false);
@@ -632,44 +742,84 @@ export default function FlotaPage() {
   const handleCrearService = async (e) => {
     e.preventDefault();
     if (!camionActivo) return;
+    setError("");
     setGuardandoService(true);
     try {
-      const provObj = formService.proveedor_id
-        ? mapaProveedores.get(Number(formService.proveedor_id))
+      const esOtro = formService.proveedor_modo === "OTRO";
+      const provObj =
+        !esOtro && formService.proveedor_id
+          ? mapaProveedores.get(Number(formService.proveedor_id))
+          : null;
+      const provLibre = esOtro
+        ? formService.proveedor_nombre_libre.trim() || null
         : null;
+
+      const esService = formService.tipo === "SERVICE";
 
       const payload = {
         camion_id: Number(camionActivo.id),
-        proveedor_id: formService.proveedor_id
-          ? Number(formService.proveedor_id)
-          : null,
+        proveedor_id:
+          !esOtro && formService.proveedor_id
+            ? Number(formService.proveedor_id)
+            : null,
+        proveedor_nombre_libre: provLibre,
         fecha: formService.fecha || hoyISO(),
         tipo: formService.tipo,
-        kilometros: formService.kilometros
-          ? Number(formService.kilometros)
-          : null,
-        proximo_service_km: formService.proximo_service_km
-          ? Number(formService.proximo_service_km)
-          : null,
+        kilometros:
+          esService && formService.kilometros
+            ? Number(formService.kilometros)
+            : null,
+        proximo_service_km:
+          esService && formService.proximo_service_km
+            ? Number(formService.proximo_service_km)
+            : null,
         detalle: formService.detalle.trim(),
-        observaciones: formService.observaciones.trim() || null,
+        observaciones: mostrarObservacionService
+          ? formService.observaciones.trim() || null
+          : null,
       };
+
       const creado = await apiRequest("/flota/services", {
         method: "POST",
         body: JSON.stringify(payload),
       });
+
+      if (creado?.proveedor_creado?.id) {
+        const provsActualizados = await apiRequest(
+          "/catalogos/proveedores",
+        ).catch(() => null);
+        if (Array.isArray(provsActualizados)) {
+          setProveedores(provsActualizados);
+        } else {
+          setProveedores((prev) =>
+            prev.some(
+              (p) => Number(p.id) === Number(creado.proveedor_creado.id),
+            )
+              ? prev
+              : [creado.proveedor_creado, ...prev],
+          );
+        }
+        setAvisoOk(
+          `Proveedor "${creado.proveedor_creado.nombre}" guardado en el catálogo.`,
+        );
+      }
+
       setServices((prev) => [
         {
           ...payload,
           id: creado?.id || Date.now(),
-          proveedor_nombre: creado?.proveedor_nombre || provObj?.nombre || null,
+          proveedor_id: creado?.proveedor_id ?? payload.proveedor_id,
+          proveedor_nombre:
+            creado?.proveedor_nombre || provObj?.nombre || provLibre || null,
         },
         ...prev,
       ]);
-      setFormService(EMPTY_SERVICE);
-      setMostrarFormService(false);
+
+      setFormService(crearFormMantenimientoInicial(formService.tipo));
+      setMostrarObservacionService(false);
+      setVistaServices("historial");
     } catch (err) {
-      setError(err.message || "No se pudo registrar el service");
+      setError(err.message || "No se pudo registrar el registro");
     } finally {
       setGuardandoService(false);
     }
@@ -682,42 +832,27 @@ export default function FlotaPage() {
 
   return (
     <div className="space-y-6">
-      {/* Encabezado */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0">
-          {camionActivo && (
+      <Encabezado
+        variante="flota"
+        titulo={
+          camionActivo
+            ? `${camionActivo.patente}${camionActivo.marca_modelo ? ` · ${camionActivo.marca_modelo}` : ""}`
+            : "Flota"
+        }
+        izquierdaExtra={
+          camionActivo ? (
             <button
               type="button"
               onClick={() => setCamionSeleccionadoId(null)}
-              className="neuro-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs sm:text-sm font-semibold text-slate-700 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs sm:text-sm font-semibold bg-white/15 hover:bg-white/25 text-white cursor-pointer transition"
             >
               <ArrowLeft className="w-4 h-4" />
               Flota
             </button>
-          )}
-
-          <h1 className="text-2xl sm:text-3xl font-bold text-slate-800 shrink-0">
-            {camionActivo
-              ? `${camionActivo.patente} ${camionActivo.marca_modelo ? `· ${camionActivo.marca_modelo}` : ""}`
-              : "Flota"}
-          </h1>
-
-          {!camionActivo && (
-            <div className="relative flex-1 min-w-[200px] max-w-xs">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                placeholder="Buscar patente o modelo..."
-                value={busqueda}
-                onChange={(e) => setBusqueda(e.target.value)}
-                className="w-full pl-10 pr-4 py-2 rounded-2xl bg-white border border-slate-200 text-sm shadow-2xs focus:outline-none focus:ring-2 focus:ring-sky-400"
-              />
-            </div>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          {!camionActivo ? (
+          ) : null
+        }
+        acciones={
+          !camionActivo ? (
             <>
               <div className="relative" ref={dropdownInactivosRef}>
                 <div className="inline-flex items-center rounded-2xl bg-white border border-slate-200 shadow-2xs overflow-hidden text-xs font-semibold">
@@ -746,7 +881,7 @@ export default function FlotaPage() {
                 </div>
 
                 {inactivosOpen && (
-                  <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white border border-slate-200 shadow-xl z-40 overflow-hidden">
+                  <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white border border-slate-200 shadow-xl z-40 overflow-hidden text-slate-800">
                     <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
                       <span className="text-xs font-bold text-slate-700">
                         Unidades inactivas ({camionesInactivos.length})
@@ -801,57 +936,46 @@ export default function FlotaPage() {
               <button
                 type="button"
                 onClick={abrirModalCombustible}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-white shadow-sm transition cursor-pointer"
               >
                 <Fuel className="w-4 h-4" />
-                Registrar traslado / carga
+                Registrar carga combustible
               </button>
 
               <button
                 type="button"
                 onClick={abrirNuevoCamion}
-                className="neuro-btn-add inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-semibold text-white cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 transition cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 Nuevo camión
               </button>
             </>
           ) : (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => abrirEditarCamion(camionActivo)}
-                className="neuro-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-semibold text-slate-700 cursor-pointer"
-              >
-                <Pencil className="w-3.5 h-3.5" />
-                Vencimientos y datos
-              </button>
-
-              <div className="flex items-center gap-2 bg-white px-3.5 py-1.5 rounded-2xl border border-slate-200 shadow-2xs">
-                <Calendar className="w-4 h-4 text-sky-600" />
-                <label className="text-xs font-semibold text-slate-600">
-                  Mes:
-                </label>
-                <input
-                  type="month"
-                  value={mesFiltro}
-                  onChange={(e) => setMesFiltro(e.target.value)}
-                  className="text-xs sm:text-sm font-bold text-slate-800 bg-transparent focus:outline-none cursor-pointer"
-                />
-                {mesFiltro && (
-                  <button
-                    type="button"
-                    onClick={() => setMesFiltro("")}
-                    className="text-[11px] font-semibold text-sky-700 hover:underline ml-1 cursor-pointer"
-                  >
-                    Todos
-                  </button>
-                )}
-              </div>
+            <div className="flex items-center gap-2 bg-white/95 px-3.5 py-1.5 rounded-2xl text-slate-800 shadow-2xs">
+              <Calendar className="w-4 h-4 text-sky-600" />
+              <label className="text-xs font-semibold text-slate-600">
+                Mes:
+              </label>
+              <input
+                type="month"
+                value={mesFiltro}
+                onChange={(e) => setMesFiltro(e.target.value)}
+                className="text-xs sm:text-sm font-bold text-slate-800 bg-transparent focus:outline-none cursor-pointer"
+              />
+              {mesFiltro && (
+                <button
+                  type="button"
+                  onClick={() => setMesFiltro("")}
+                  className="text-[11px] font-semibold text-sky-700 hover:underline ml-1 cursor-pointer"
+                >
+                  Todos
+                </button>
+              )}
             </div>
-          )}
-        </div>
-      </div>
+          )
+        }
+      />
 
       {error && (
         <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-sm font-medium text-rose-700">
@@ -859,11 +983,24 @@ export default function FlotaPage() {
         </div>
       )}
 
+      {avisoOk && (
+        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-sm font-semibold text-emerald-800 flex items-center justify-between">
+          <span>{avisoOk}</span>
+          <button
+            type="button"
+            onClick={() => setAvisoOk("")}
+            className="text-emerald-700 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* PASO 1: Tarjetas de Camiones */}
       {!camionActivo ? (
         loading ? (
           <p className="text-sm text-slate-500 py-6">Cargando flota...</p>
-        ) : camionesFiltrados.length === 0 ? (
+        ) : camionesActivos.length === 0 ? (
           <div className="bg-white rounded-3xl border border-slate-200 p-10 text-center space-y-3">
             <p className="text-sm text-slate-500">
               No hay camiones activos para mostrar.
@@ -879,7 +1016,7 @@ export default function FlotaPage() {
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-            {camionesFiltrados.map((cm, idx) => {
+            {camionesActivos.map((cm, idx) => {
               const tieneViajeEnProceso = viajes.some(
                 (v) =>
                   Number(v.camion_id) === Number(cm.id) &&
@@ -974,7 +1111,6 @@ export default function FlotaPage() {
                       </div>
                     </div>
 
-                    {/* Vencimientos de VTV, Seguro y Habilitación */}
                     <div className="p-3 pt-1">
                       <div
                         className={`rounded-2xl border-2 px-3 py-2 space-y-1.5 ${vencInfo.boxClass}`}
@@ -1027,125 +1163,155 @@ export default function FlotaPage() {
           </div>
         )
       ) : (
-        /* PASO 2: Operación del camión (sin dinero) */
-        <div className="space-y-6">
-          {/* Vencimientos vigentes del camión */}
-          {vencimientoCamionActivo && (
-            <div
-              className={`rounded-3xl border-2 p-4 flex flex-wrap items-center justify-between gap-3 ${vencimientoCamionActivo.boxClass}`}
-            >
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs sm:text-sm">
-                <span className="font-extrabold uppercase tracking-wider flex items-center gap-1.5">
-                  {vencimientoCamionActivo.alerta ? (
-                    <ShieldAlert className="w-4 h-4" />
-                  ) : (
-                    <ShieldCheck className="w-4 h-4" />
-                  )}
-                  Vencimientos ({vencimientoCamionActivo.label}):
+        /* PASO 2: Detalle del camión */
+        <div className="space-y-5">
+          <div className="rounded-2xl bg-slate-50 border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm text-slate-700">
+              <span className="inline-flex items-center gap-1.5">
+                <Gauge className="w-4 h-4 text-indigo-600 shrink-0" />
+                Viajes recorridos:{" "}
+                <strong className="font-mono text-slate-900">
+                  {viajesCamionMes.length}
+                </strong>{" "}
+                <span className="text-xs text-slate-500 font-mono">
+                  ({totalKmViajesMes.toLocaleString("es-AR")} km)
                 </span>
-                {vencimientoCamionActivo.items.map((item) => (
-                  <span key={item.nombre}>
-                    <strong>{item.nombre}:</strong> {item.estadoTexto}
-                  </span>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={() => abrirEditarCamion(camionActivo)}
-                className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white/90 hover:bg-white text-slate-800 border border-slate-200 cursor-pointer"
-              >
-                Renovar / actualizar fechas
-              </button>
-            </div>
-          )}
+              </span>
 
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
-            {/* Viajes y KM realizados */}
-            <div className="md:col-span-4 rounded-3xl bg-gradient-to-br from-indigo-600 to-violet-700 text-white p-4 shadow-sm flex flex-col justify-between space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-100">
-                  Viajes y recorridos
-                </span>
-                <Gauge className="w-4 h-4 text-indigo-200" />
-              </div>
-              <p className="text-2xl font-black">
-                {viajesCamionMes.length}{" "}
-                {viajesCamionMes.length === 1 ? "viaje" : "viajes"}
-              </p>
-              <div className="pt-1.5 border-t border-white/15 text-xs text-indigo-100">
-                KM recorridos:{" "}
-                <strong>{totalKmViajesMes.toLocaleString("es-AR")} km</strong>
-              </div>
-            </div>
-
-            {/* Combustible trasladado y viajes */}
-            <div className="md:col-span-4 rounded-3xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white p-4 shadow-sm flex flex-col justify-between space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-100">
-                  Combustible trasladado
-                </span>
-                <Fuel className="w-4 h-4 text-emerald-200" />
-              </div>
-              <div>
-                <p className="text-2xl font-black">
+              <span className="inline-flex items-center gap-1.5">
+                <Fuel className="w-4 h-4 text-emerald-600 shrink-0" />
+                Combustible trasladado:{" "}
+                <strong className="font-mono text-slate-900">
                   {totalLitrosTrasladadosMes.toLocaleString("es-AR")} L
+                </strong>{" "}
+                <span className="text-xs text-slate-500">
+                  ({consumosCamionMes.length}{" "}
+                  {consumosCamionMes.length === 1 ? "registro" : "registros"})
+                </span>
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setMostrarHistorialCombustible((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 transition cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5" />
+              {mostrarHistorialCombustible
+                ? "Ocultar detalle"
+                : "Ver detalle combustible"}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* Cuadro Naranja: Service y reparaciones */}
+            <div className="rounded-3xl bg-gradient-to-br from-amber-500 to-orange-600 text-white p-6 shadow-sm flex flex-col justify-between space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-amber-100">
+                  Service y reparaciones
+                </span>
+                <Wrench className="w-5 h-5 text-amber-100" />
+              </div>
+
+              <div>
+                <p className="text-3xl font-black">
+                  {servicesCamionMes.length}{" "}
+                  {servicesCamionMes.length === 1 ? "registro" : "registros"}
                 </p>
-                <p className="text-xs text-emerald-100 mt-0.5">
-                  En {viajesCamionMes.length}{" "}
-                  {viajesCamionMes.length === 1 ? "viaje" : "viajes"} ·{" "}
-                  {consumosCamionMes.length}{" "}
-                  {consumosCamionMes.length === 1 ? "registro" : "registros"}
+                <p className="text-xs text-amber-100 mt-1">
+                  Historial de services y reparaciones de la unidad
                 </p>
               </div>
-              <div className="pt-1.5 border-t border-white/15 flex items-center justify-between text-xs">
+
+              <div className="pt-3 border-t border-white/15 flex flex-wrap items-center gap-2 text-xs">
                 <button
                   type="button"
                   onClick={() =>
-                    setMostrarHistorialCombustible((prev) => !prev)
+                    setVistaServices((prev) =>
+                      prev === "historial" ? null : "historial",
+                    )
                   }
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl font-bold transition cursor-pointer ${
-                    mostrarHistorialCombustible
-                      ? "bg-white text-emerald-800"
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition cursor-pointer ${
+                    vistaServices === "historial"
+                      ? "bg-white text-amber-900"
                       : "bg-white/15 hover:bg-white/25 text-white"
                   }`}
                 >
                   <History className="w-3.5 h-3.5" />
-                  Ver detalle combustible
+                  Ver historial
                 </button>
-              </div>
-            </div>
 
-            {/* Services y mantenimiento */}
-            <div className="md:col-span-4 rounded-3xl bg-gradient-to-br from-amber-500 to-orange-600 text-white p-4 shadow-sm flex flex-col justify-between space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-100">
-                  Services y mantenimiento
-                </span>
-                <Wrench className="w-4 h-4 text-amber-100" />
-              </div>
-              <div>
-                <p className="text-2xl font-black">
-                  {servicesCamionMes.length}{" "}
-                  {servicesCamionMes.length === 1 ? "service" : "services"}
-                </p>
-                <p className="text-xs text-amber-100 mt-0.5">
-                  Mantenimiento y control mecánico
-                </p>
-              </div>
-              <div className="pt-1.5 border-t border-white/15 flex items-center justify-end text-xs">
                 <button
                   type="button"
-                  onClick={() => setMostrarFormService((prev) => !prev)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl font-bold bg-white/15 hover:bg-white/25 text-white transition cursor-pointer"
+                  onClick={() => abrirFormularioMantenimiento("SERVICE")}
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition cursor-pointer ${
+                    vistaServices === "form" && formService.tipo === "SERVICE"
+                      ? "bg-white text-amber-900"
+                      : "bg-white/15 hover:bg-white/25 text-white"
+                  }`}
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Cargar service
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => abrirFormularioMantenimiento("REPARACION")}
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition cursor-pointer ${
+                    vistaServices === "form" &&
+                    formService.tipo === "REPARACION"
+                      ? "bg-white text-amber-900"
+                      : "bg-white/15 hover:bg-white/25 text-white"
+                  }`}
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  Cargar reparación
+                </button>
               </div>
             </div>
+
+            {/* Cuadro Azul/Pizarra: Vencimientos */}
+            {vencimientoCamionActivo && (
+              <div className="rounded-3xl bg-gradient-to-br from-sky-800 to-slate-900 text-white p-6 shadow-sm flex flex-col justify-between space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-sky-200">
+                    Vencimientos · {vencimientoCamionActivo.label}
+                  </span>
+                  {vencimientoCamionActivo.alerta ? (
+                    <ShieldAlert className="w-5 h-5 text-rose-300" />
+                  ) : (
+                    <ShieldCheck className="w-5 h-5 text-emerald-300" />
+                  )}
+                </div>
+
+                <div className="space-y-1 text-sm">
+                  {vencimientoCamionActivo.items.map((item) => (
+                    <div
+                      key={item.nombre}
+                      className="flex items-center justify-between gap-2"
+                    >
+                      <span className="text-sky-200 font-semibold">
+                        {item.nombre}:
+                      </span>
+                      <span className="font-bold">{item.estadoTexto}</span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="pt-3 border-t border-white/15 flex items-center justify-end text-xs">
+                  <button
+                    type="button"
+                    onClick={() => abrirModalRenovar(camionActivo)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold bg-white/15 hover:bg-white/25 text-white transition cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    Renovar / actualizar fechas
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Historial operativo de combustible (sin dinero) */}
           {mostrarHistorialCombustible && (
             <div className="bg-white rounded-3xl border border-emerald-200 shadow-xs p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
@@ -1232,17 +1398,22 @@ export default function FlotaPage() {
             </div>
           )}
 
-          {/* Formulario nuevo service (sin dinero) */}
-          {mostrarFormService && (
+          {/* Formulario separado: Cargar service / Cargar reparación */}
+          {vistaServices === "form" && (
             <div className="bg-white rounded-3xl border border-amber-200 shadow-xs p-5 space-y-3">
               <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
                 <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
                   <Wrench className="w-4 h-4 text-amber-600" />
-                  Nuevo service / mantenimiento
+                  {formService.tipo === "SERVICE"
+                    ? "Cargar service"
+                    : "Cargar reparación"}
                 </h2>
                 <button
                   type="button"
-                  onClick={() => setMostrarFormService(false)}
+                  onClick={() => {
+                    setVistaServices(null);
+                    setMostrarObservacionService(false);
+                  }}
                   className="text-slate-400 hover:text-slate-600 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -1267,36 +1438,33 @@ export default function FlotaPage() {
                     className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
                   />
                 </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Tipo *
-                  </label>
-                  <select
-                    value={formService.tipo}
-                    onChange={(e) =>
-                      setFormService({ ...formService, tipo: e.target.value })
-                    }
-                    className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
-                  >
-                    <option value="SERVICE">SERVICE</option>
-                    <option value="REPARACION">REPARACION</option>
-                    <option value="CUBIERTAS">CUBIERTAS</option>
-                    <option value="VTV_HABILITACION">VTV_HABILITACION</option>
-                    <option value="OTRO">OTRO</option>
-                  </select>
-                </div>
-                <div>
+
+                <div className="sm:col-span-2">
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                     Taller / proveedor
                   </label>
                   <select
-                    value={formService.proveedor_id}
-                    onChange={(e) =>
-                      setFormService({
-                        ...formService,
-                        proveedor_id: e.target.value,
-                      })
+                    value={
+                      formService.proveedor_modo === "OTRO"
+                        ? "__OTRO__"
+                        : formService.proveedor_id
                     }
+                    onChange={(e) => {
+                      if (e.target.value === "__OTRO__") {
+                        setFormService((prev) => ({
+                          ...prev,
+                          proveedor_modo: "OTRO",
+                          proveedor_id: "",
+                        }));
+                      } else {
+                        setFormService((prev) => ({
+                          ...prev,
+                          proveedor_modo: "CATALOGO",
+                          proveedor_id: e.target.value,
+                          proveedor_nombre_libre: "",
+                        }));
+                      }
+                    }}
                     className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
                   >
                     <option value="">Seleccionar proveedor...</option>
@@ -1305,56 +1473,67 @@ export default function FlotaPage() {
                         {p.nombre} ({p.rubro})
                       </option>
                     ))}
+                    <option value="__OTRO__">Otro proveedor...</option>
                   </select>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Kilómetros del service
-                  </label>
-                  <input
-                    type="number"
-                    value={formService.kilometros}
-                    onChange={(e) =>
-                      setFormService({
-                        ...formService,
-                        kilometros: e.target.value,
-                      })
-                    }
-                    className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Próximo service (KM)
-                  </label>
-                  <input
-                    type="number"
-                    value={formService.proximo_service_km}
-                    onChange={(e) =>
-                      setFormService({
-                        ...formService,
-                        proximo_service_km: e.target.value,
-                      })
-                    }
-                    className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Observaciones
-                  </label>
-                  <input
-                    type="text"
-                    value={formService.observaciones}
-                    onChange={(e) =>
-                      setFormService({
-                        ...formService,
-                        observaciones: e.target.value,
-                      })
-                    }
-                    className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
-                  />
-                </div>
+
+                {formService.proveedor_modo === "OTRO" && (
+                  <div className="sm:col-span-3 space-y-1">
+                    <label className="block text-[11px] font-semibold text-slate-600">
+                      Nombre del nuevo proveedor (opcional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Si escribís un nombre, se guarda como nuevo proveedor; si lo dejás vacío, queda sin proveedor"
+                      value={formService.proveedor_nombre_libre}
+                      onChange={(e) =>
+                        setFormService({
+                          ...formService,
+                          proveedor_nombre_libre: e.target.value,
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-amber-300"
+                    />
+                  </div>
+                )}
+
+                {formService.tipo === "SERVICE" && (
+                  <>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Kilómetros del service
+                      </label>
+                      <input
+                        type="number"
+                        value={formService.kilometros}
+                        onChange={(e) =>
+                          setFormService({
+                            ...formService,
+                            kilometros: e.target.value,
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Próximo service (KM)
+                      </label>
+                      <input
+                        type="number"
+                        value={formService.proximo_service_km}
+                        onChange={(e) =>
+                          setFormService({
+                            ...formService,
+                            proximo_service_km: e.target.value,
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                      />
+                    </div>
+                  </>
+                )}
+
                 <div className="sm:col-span-3">
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                     Detalle del trabajo realizado *
@@ -1362,7 +1541,11 @@ export default function FlotaPage() {
                   <input
                     type="text"
                     required
-                    placeholder="Ej. Cambio de aceite, filtros, revisión de frenos..."
+                    placeholder={
+                      formService.tipo === "SERVICE"
+                        ? "Ej. Cambio de aceite, filtros..."
+                        : "Ej. Cambio de manguera, revisión de frenos..."
+                    }
                     value={formService.detalle}
                     onChange={(e) =>
                       setFormService({
@@ -1373,10 +1556,54 @@ export default function FlotaPage() {
                     className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
                   />
                 </div>
+
+                <div className="sm:col-span-3">
+                  {!mostrarObservacionService ? (
+                    <BotonAgregarObservacion
+                      onClick={() => setMostrarObservacionService(true)}
+                    />
+                  ) : (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <label className="block text-[11px] font-semibold text-slate-600">
+                          Observación
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMostrarObservacionService(false);
+                            setFormService((prev) => ({
+                              ...prev,
+                              observaciones: "",
+                            }));
+                          }}
+                          className="text-[11px] text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                          Ocultar
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={formService.observaciones}
+                        onChange={(e) =>
+                          setFormService({
+                            ...formService,
+                            observaciones: e.target.value,
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                      />
+                    </div>
+                  )}
+                </div>
+
                 <div className="sm:col-span-3 flex justify-end gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setMostrarFormService(false)}
+                    onClick={() => {
+                      setVistaServices(null);
+                      setMostrarObservacionService(false);
+                    }}
                     className="px-3 py-1.5 rounded-xl text-slate-600 hover:bg-slate-100 font-semibold cursor-pointer"
                   >
                     Cancelar
@@ -1386,80 +1613,316 @@ export default function FlotaPage() {
                     disabled={guardandoService}
                     className="neuro-btn-add px-4 py-1.5 rounded-xl text-white font-semibold cursor-pointer"
                   >
-                    {guardandoService ? "Guardando..." : "Guardar service"}
+                    {guardandoService
+                      ? "Guardando..."
+                      : formService.tipo === "SERVICE"
+                        ? "Guardar service"
+                        : "Guardar reparación"}
                   </button>
                 </div>
               </form>
             </div>
           )}
 
-          {/* Historial de Services (sin dinero) */}
-          <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-              <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2">
-                <Wrench className="w-5 h-5 text-amber-600" />
-                Historial de services y mantenimiento (
-                {servicesCamionMes.length})
-              </h2>
-            </div>
+          {/* Historial */}
+          {vistaServices === "historial" && (
+            <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                  <Wrench className="w-5 h-5 text-amber-600" />
+                  Historial de services y reparaciones (
+                  {servicesCamionMes.length})
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setVistaServices(null)}
+                  className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
 
-            {servicesCamionMes.length === 0 ? (
-              <p className="text-sm text-slate-500 py-8 text-center">
-                No hay services registrados para este camión en el período
-                seleccionado.
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {servicesCamionMes.map((s) => {
-                  const provNombre =
-                    s.proveedor_nombre ||
-                    (s.proveedor_id
-                      ? mapaProveedores.get(Number(s.proveedor_id))?.nombre
-                      : null);
+              {servicesCamionMes.length === 0 ? (
+                <p className="text-sm text-slate-500 py-8 text-center">
+                  No hay registros para este camión en el período seleccionado.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {servicesCamionMes.map((s) => {
+                    const provNombre =
+                      s.proveedor_nombre ||
+                      s.proveedor_nombre_libre ||
+                      (s.proveedor_id
+                        ? mapaProveedores.get(Number(s.proveedor_id))?.nombre
+                        : null);
 
-                  return (
-                    <div
-                      key={s.id}
-                      className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm hover:bg-slate-50/70 px-2 rounded-2xl transition"
-                    >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-800">
-                            {s.tipo}
-                          </span>
-                          <p className="font-bold text-slate-900">
-                            {s.detalle}
+                    return (
+                      <div
+                        key={s.id}
+                        className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm hover:bg-slate-50/70 px-2 rounded-2xl transition"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-800">
+                              {s.tipo}
+                            </span>
+                            <p className="font-bold text-slate-900">
+                              {s.detalle}
+                            </p>
+                          </div>
+                          <p className="text-xs text-slate-500">
+                            Fecha: <strong>{formatearFecha(s.fecha)}</strong>
+                            {provNombre ? ` · Taller/Prov.: ${provNombre}` : ""}
+                            {s.kilometros
+                              ? ` · KM: ${Number(s.kilometros).toLocaleString("es-AR")} km`
+                              : ""}
+                            {s.proximo_service_km
+                              ? ` · Próx. service: ${Number(s.proximo_service_km).toLocaleString("es-AR")} km`
+                              : ""}
+                            {s.observaciones ? ` · ${s.observaciones}` : ""}
                           </p>
                         </div>
-                        <p className="text-xs text-slate-500">
-                          Fecha: <strong>{formatearFecha(s.fecha)}</strong>
-                          {provNombre ? ` · Taller/Prov.: ${provNombre}` : ""}
-                          {s.kilometros
-                            ? ` · KM: ${Number(s.kilometros).toLocaleString("es-AR")} km`
-                            : ""}
-                          {s.proximo_service_km
-                            ? ` · Próx. service: ${Number(s.proximo_service_km).toLocaleString("es-AR")} km`
-                            : ""}
-                          {s.observaciones ? ` · ${s.observaciones}` : ""}
-                        </p>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Modal Renovar Vencimiento + Pago Instantáneo */}
+      {modalRenovarOpen && camionActivo && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-sky-50/70">
+              <h2 className="text-base font-bold text-slate-800">
+                Renovar vencimiento · {camionActivo.patente}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalRenovarOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleConfirmarRenovacion}
+              className="p-5 space-y-3.5 text-sm"
+            >
+              {errorRenovacion && (
+                <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+                  {errorRenovacion}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Documento *
+                  </label>
+                  <select
+                    value={formRenovar.tipo}
+                    onChange={(e) => {
+                      const tipo = e.target.value;
+                      const campo =
+                        tipo === "VTV"
+                          ? camionActivo.vencimiento_vtv
+                          : tipo === "SEGURO"
+                            ? camionActivo.vencimiento_seguro
+                            : camionActivo.vencimiento_habilitacion;
+                      setFormRenovar((prev) => ({
+                        ...prev,
+                        tipo,
+                        nueva_fecha: campo ? String(campo).slice(0, 10) : "",
+                      }));
+                    }}
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white font-semibold"
+                  >
+                    <option value="VTV">VTV</option>
+                    <option value="SEGURO">Seguro</option>
+                    <option value="HABILITACION">Habilitación</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Nuevo vencimiento *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={formRenovar.nueva_fecha}
+                    onChange={(e) =>
+                      setFormRenovar((prev) => ({
+                        ...prev,
+                        nueva_fecha: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                  />
+                </div>
               </div>
-            )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Importe abonado $
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="0 si no genera pago"
+                    value={formRenovar.importe}
+                    onChange={(e) =>
+                      setFormRenovar((prev) => ({
+                        ...prev,
+                        importe: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Fecha pago
+                  </label>
+                  <input
+                    type="date"
+                    value={formRenovar.fecha_pago}
+                    onChange={(e) =>
+                      setFormRenovar((prev) => ({
+                        ...prev,
+                        fecha_pago: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Medio de pago
+                  </label>
+                  <select
+                    value={formRenovar.metodo_pago}
+                    onChange={(e) =>
+                      setFormRenovar((prev) => ({
+                        ...prev,
+                        metodo_pago: e.target.value,
+                        numero_referencia:
+                          e.target.value === "ECHEQ"
+                            ? prev.numero_referencia
+                            : "",
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white"
+                  >
+                    <option value="TRANSFERENCIA">TRANSFERENCIA</option>
+                    <option value="ECHEQ">ECHEQ</option>
+                    <option value="EFECTIVO">EFECTIVO</option>
+                  </select>
+                </div>
+
+                {formRenovar.metodo_pago === "ECHEQ" && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      N° de ECHEQ
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ej. 00012345"
+                      value={formRenovar.numero_referencia}
+                      onChange={(e) =>
+                        setFormRenovar((prev) => ({
+                          ...prev,
+                          numero_referencia: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div>
+                {!mostrarObservacionRenovar ? (
+                  <BotonAgregarObservacion
+                    onClick={() => setMostrarObservacionRenovar(true)}
+                  />
+                ) : (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <label className="block text-xs font-semibold text-slate-600">
+                        Observación
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMostrarObservacionRenovar(false);
+                          setFormRenovar((prev) => ({
+                            ...prev,
+                            observaciones: "",
+                          }));
+                        }}
+                        className="text-xs text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        Ocultar
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      placeholder="Ej. Póliza anual, planta VTV..."
+                      value={formRenovar.observaciones}
+                      onChange={(e) =>
+                        setFormRenovar((prev) => ({
+                          ...prev,
+                          observaciones: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalRenovarOpen(false)}
+                  className="px-4 py-2 rounded-2xl text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={guardandoRenovacion}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl font-semibold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-60 cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  {guardandoRenovacion ? "Guardando..." : "Guardar y pagar"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
 
-      {/* Modal Registrar traslado / carga de combustible (sin dinero) */}
+      {/* Modal Registrar carga combustible */}
       {modalCombustibleOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-emerald-50/60">
               <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
                 <Fuel className="w-4 h-4 text-emerald-700" />
-                Registrar combustible / traslado
+                Registrar carga combustible
               </h2>
               <button
                 type="button"
@@ -1651,17 +2114,13 @@ export default function FlotaPage() {
 
               {!mostrarObservacionCombustible ? (
                 <div>
-                  <button
-                    type="button"
+                  <BotonAgregarObservacion
                     onClick={() => setMostrarObservacionCombustible(true)}
-                    className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
-                  >
-                    + Agregar observación
-                  </button>
+                  />
                 </div>
               ) : (
-                <div>
-                  <div className="flex items-center justify-between mb-1">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
                     <label className="block text-xs font-semibold text-slate-600">
                       Observación
                     </label>

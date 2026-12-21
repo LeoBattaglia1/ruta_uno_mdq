@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   UserCheck,
   Plus,
-  Search,
   ArrowLeft,
   Phone,
   Mail,
@@ -22,8 +21,10 @@ import {
   Snowflake,
   History,
   AlertTriangle,
+  Eye,
 } from "lucide-react";
 import { apiRequest } from "../api/client";
+import Encabezado from "../components/Encabezado";
 
 const EMPTY_CHOFER = {
   nombre: "",
@@ -58,6 +59,12 @@ const ESTILOS_FIGURITA = [
   "from-indigo-600 via-blue-700 to-slate-800 border-indigo-300",
   "from-sky-700 via-cyan-600 to-blue-800 border-cyan-300",
 ];
+
+const ETIQUETA_TIPO_NOVEDAD = {
+  ADELANTO: "Adelanto",
+  VIATICO: "Viático",
+  SUELDO: "Sueldo",
+};
 
 function mesActualISO() {
   return new Date().toISOString().slice(0, 7);
@@ -154,12 +161,8 @@ function calcularAntiguedad(fechaIngreso) {
   }
 
   const partes = [];
-  if (anios > 0) {
-    partes.push(`${anios} ${anios === 1 ? "año" : "años"}`);
-  }
-  if (meses > 0) {
-    partes.push(`${meses} ${meses === 1 ? "mes" : "meses"}`);
-  }
+  if (anios > 0) partes.push(`${anios} ${anios === 1 ? "año" : "años"}`);
+  if (meses > 0) partes.push(`${meses} ${meses === 1 ? "mes" : "meses"}`);
   if (anios === 0 && meses === 0) {
     partes.push(`${dias} ${dias === 1 ? "día" : "días"}`);
   }
@@ -315,10 +318,10 @@ export default function ChoferesPage() {
   const [error, setError] = useState("");
 
   const [choferSeleccionadoId, setChoferSeleccionadoId] = useState(null);
-  const [busqueda, setBusqueda] = useState("");
   const [mesFiltro, setMesFiltro] = useState(mesActualISO);
   const [inactivosOpen, setInactivosOpen] = useState(false);
   const dropdownInactivosRef = useRef(null);
+  const viajesSectionRef = useRef(null);
 
   const [modalChoferOpen, setModalChoferOpen] = useState(false);
   const [choferEditando, setChoferEditando] = useState(null);
@@ -327,15 +330,17 @@ export default function ChoferesPage() {
   const [errorChofer, setErrorChofer] = useState("");
   const fileInputRef = useRef(null);
 
-  // 'historial' | 'form' | null (inicialmente null: no muestra nada)
+  // 'historial' | 'form' | null
   const [vistaPagos, setVistaPagos] = useState(null);
   const [formNovedad, setFormNovedad] = useState(EMPTY_NOVEDAD);
   const [guardandoNovedad, setGuardandoNovedad] = useState(false);
 
-  // 'historial' | 'form' | null (inicialmente null: no muestra nada)
+  // 'historial' | 'form' | null
   const [vistaLicencias, setVistaLicencias] = useState(null);
   const [formLicencia, setFormLicencia] = useState(EMPTY_LICENCIA);
   const [guardandoLicencia, setGuardandoLicencia] = useState(false);
+
+  const [mostrarViajesDetalle, setMostrarViajesDetalle] = useState(false);
 
   const cargarLicenciasDeChoferes = async (listaChoferes) => {
     const activos = (listaChoferes || []).filter(
@@ -440,16 +445,6 @@ export default function ChoferesPage() {
     [choferes],
   );
 
-  const choferesFiltrados = useMemo(() => {
-    const q = busqueda.trim().toLowerCase();
-    if (!q) return choferesActivos;
-    return choferesActivos.filter((c) => {
-      const full = `${c.nombre || ""} ${c.apellido || ""}`.toLowerCase();
-      const cuil = String(c.cuil || "").toLowerCase();
-      return full.includes(q) || cuil.includes(q);
-    });
-  }, [choferesActivos, busqueda]);
-
   const choferActivo = useMemo(
     () =>
       choferes.find((c) => Number(c.id) === Number(choferSeleccionadoId)) ||
@@ -526,12 +521,32 @@ export default function ChoferesPage() {
     [pagosChoferMes],
   );
 
-  const toggleVistaPagos = (modo) => {
-    setVistaPagos((prev) => (prev === modo ? null : modo));
+  const abrirFormNovedad = (tipo) => {
+    setFormNovedad({ ...EMPTY_NOVEDAD, tipo });
+    setVistaPagos("form");
+  };
+
+  const toggleHistorialPagos = () => {
+    setVistaPagos((prev) => (prev === "historial" ? null : "historial"));
   };
 
   const toggleVistaLicencias = (modo) => {
     setVistaLicencias((prev) => (prev === modo ? null : modo));
+  };
+
+  const toggleVerViajes = () => {
+    setMostrarViajesDetalle((prev) => {
+      const next = !prev;
+      if (next) {
+        setTimeout(() => {
+          viajesSectionRef.current?.scrollIntoView({
+            behavior: "smooth",
+            block: "nearest",
+          });
+        }, 50);
+      }
+      return next;
+    });
   };
 
   const seleccionarChofer = async (choferId) => {
@@ -540,6 +555,8 @@ export default function ChoferesPage() {
     setLicenciasPorChofer([]);
     setVistaPagos(null);
     setVistaLicencias(null);
+    setMostrarViajesDetalle(false);
+    setError("");
 
     try {
       const detalle = await apiRequest(`/flota/choferes/${choferId}`);
@@ -671,20 +688,25 @@ export default function ChoferesPage() {
   const handleCrearNovedad = async (e) => {
     e.preventDefault();
     if (!choferActivo) return;
+    setError("");
     setGuardandoNovedad(true);
     try {
+      const payload = {
+        ...formNovedad,
+        tipo: String(formNovedad.tipo || "ADELANTO").toUpperCase(),
+      };
       const creada = await apiRequest(
         `/flota/choferes/${choferActivo.id}/novedades`,
         {
           method: "POST",
-          body: JSON.stringify(formNovedad),
+          body: JSON.stringify(payload),
         },
       );
       setNovedadesPorChofer((prev) => [creada, ...prev]);
-      setFormNovedad(EMPTY_NOVEDAD);
-      setVistaPagos(null);
+      setFormNovedad({ ...EMPTY_NOVEDAD, tipo: payload.tipo });
+      setVistaPagos("historial");
     } catch (err) {
-      setError(err.message || "No se pudo registrar el pago/adelanto");
+      setError(err.message || "No se pudo registrar el movimiento");
     } finally {
       setGuardandoNovedad(false);
     }
@@ -693,6 +715,7 @@ export default function ChoferesPage() {
   const handleCrearLicencia = async (e) => {
     e.preventDefault();
     if (!choferActivo) return;
+    setError("");
     setGuardandoLicencia(true);
     try {
       const creada = await apiRequest(
@@ -710,7 +733,7 @@ export default function ChoferesPage() {
         return next;
       });
       setFormLicencia(EMPTY_LICENCIA);
-      setVistaLicencias(null);
+      setVistaLicencias("historial");
     } catch (err) {
       setError(err.message || "No se pudo registrar la licencia");
     } finally {
@@ -720,42 +743,49 @@ export default function ChoferesPage() {
 
   return (
     <div className="space-y-6">
-      {/* Encabezado */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0">
-          {choferActivo && (
+      <Encabezado
+        variante="choferes"
+        titulo={
+          choferActivo
+            ? `${choferActivo.nombre} ${choferActivo.apellido || ""}`.trim()
+            : "Choferes"
+        }
+        izquierdaExtra={
+          choferActivo ? (
             <button
               type="button"
               onClick={() => setChoferSeleccionadoId(null)}
-              className="neuro-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs sm:text-sm font-semibold text-slate-700 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs sm:text-sm font-semibold bg-white/15 hover:bg-white/25 text-white cursor-pointer transition"
             >
               <ArrowLeft className="w-4 h-4" />
               Choferes
             </button>
-          )}
-
-          <h1 className="text-2xl sm:text-3xl font-bold text-slate-800 shrink-0">
-            {choferActivo
-              ? `${choferActivo.nombre} ${choferActivo.apellido || ""}`.trim()
-              : "Choferes"}
-          </h1>
-
-          {!choferActivo && (
-            <div className="relative flex-1 min-w-[200px] max-w-xs">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          ) : null
+        }
+        acciones={
+          choferActivo ? (
+            <div className="flex items-center gap-2 bg-white/95 px-3.5 py-1.5 rounded-2xl text-slate-800 shadow-2xs">
+              <Calendar className="w-4 h-4 text-sky-600" />
+              <label className="text-xs font-semibold text-slate-600">
+                Mes:
+              </label>
               <input
-                type="text"
-                placeholder="Buscar chofer o CUIL..."
-                value={busqueda}
-                onChange={(e) => setBusqueda(e.target.value)}
-                className="w-full pl-10 pr-4 py-2 rounded-2xl bg-white border border-slate-200 text-sm shadow-2xs focus:outline-none focus:ring-2 focus:ring-sky-400"
+                type="month"
+                value={mesFiltro}
+                onChange={(e) => setMesFiltro(e.target.value)}
+                className="text-xs sm:text-sm font-bold text-slate-800 bg-transparent focus:outline-none cursor-pointer"
               />
+              {mesFiltro && (
+                <button
+                  type="button"
+                  onClick={() => setMesFiltro("")}
+                  className="text-[11px] font-semibold text-sky-700 hover:underline ml-1 cursor-pointer"
+                >
+                  Todos
+                </button>
+              )}
             </div>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          {!choferActivo ? (
+          ) : (
             <>
               <div className="relative" ref={dropdownInactivosRef}>
                 <div className="inline-flex items-center rounded-2xl bg-white border border-slate-200 shadow-2xs overflow-hidden text-xs font-semibold">
@@ -784,7 +814,7 @@ export default function ChoferesPage() {
                 </div>
 
                 {inactivosOpen && (
-                  <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white border border-slate-200 shadow-xl z-40 overflow-hidden">
+                  <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white border border-slate-200 shadow-xl z-40 overflow-hidden text-slate-800">
                     <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
                       <span className="text-xs font-bold text-slate-700">
                         Choferes inactivos ({choferesInactivos.length})
@@ -839,37 +869,15 @@ export default function ChoferesPage() {
               <button
                 type="button"
                 onClick={abrirNuevoChofer}
-                className="neuro-btn-add inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-semibold text-white cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-white shadow-sm transition cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 Nuevo chofer
               </button>
             </>
-          ) : (
-            <div className="flex items-center gap-2 bg-white px-3.5 py-1.5 rounded-2xl border border-slate-200 shadow-2xs">
-              <Calendar className="w-4 h-4 text-sky-600" />
-              <label className="text-xs font-semibold text-slate-600">
-                Mes:
-              </label>
-              <input
-                type="month"
-                value={mesFiltro}
-                onChange={(e) => setMesFiltro(e.target.value)}
-                className="text-xs sm:text-sm font-bold text-slate-800 bg-transparent focus:outline-none cursor-pointer"
-              />
-              {mesFiltro && (
-                <button
-                  type="button"
-                  onClick={() => setMesFiltro("")}
-                  className="text-[11px] font-semibold text-sky-700 hover:underline ml-1 cursor-pointer"
-                >
-                  Todos
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
+          )
+        }
+      />
 
       {error && (
         <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-sm font-medium text-rose-700">
@@ -881,7 +889,7 @@ export default function ChoferesPage() {
       {!choferActivo ? (
         loading ? (
           <p className="text-sm text-slate-500 py-6">Cargando choferes...</p>
-        ) : choferesFiltrados.length === 0 ? (
+        ) : choferesActivos.length === 0 ? (
           <div className="bg-white rounded-3xl border border-slate-200 p-10 text-center space-y-3">
             <p className="text-sm text-slate-500">
               No hay choferes activos para mostrar.
@@ -897,7 +905,7 @@ export default function ChoferesPage() {
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-            {choferesFiltrados.map((ch, idx) => {
+            {choferesActivos.map((ch, idx) => {
               const camionHab =
                 ch.camion_habitual_patente ||
                 mapaCamiones.get(Number(ch.camion_habitual_id))?.patente;
@@ -1058,54 +1066,62 @@ export default function ChoferesPage() {
           </div>
         )
       ) : (
-        /* PASO 2: Kilómetros realizados, Pagos/Adelantos y Licencias */
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {/* Cuadro Kilómetros realizados + Total de viajes + Zona fría */}
-            <div className="rounded-3xl bg-gradient-to-br from-indigo-600 to-violet-700 text-white p-5 shadow-sm space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wider text-indigo-100">
-                  Kilómetros realizados
+        /* PASO 2: Detalle del chofer */
+        <div className="space-y-5">
+          {/* Recuadro compacto e informativo de kilómetros realizados */}
+          <div className="rounded-2xl bg-slate-50 border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3 text-sm text-slate-700">
+              <Gauge className="w-4 h-4 text-slate-500 shrink-0" />
+              <span>
+                Kilómetros realizados:{" "}
+                <strong className="font-mono text-slate-900">
+                  {totalKmMes.toLocaleString("es-AR")} km
+                </strong>
+              </span>
+              <span className="text-xs text-slate-500">
+                ({viajesChoferMes.length}{" "}
+                {viajesChoferMes.length === 1 ? "viaje" : "viajes"})
+              </span>
+              {totalKmZonaFriaMes > 0 && (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-800 bg-cyan-50 border border-cyan-200 px-2 py-0.5 rounded-full">
+                  <Snowflake className="w-3 h-3" />
+                  Fría: {totalKmZonaFriaMes.toLocaleString("es-AR")} km
                 </span>
-                <Gauge className="w-5 h-5 text-indigo-200" />
-              </div>
-              <p className="text-3xl font-black">
-                {totalKmMes.toLocaleString("es-AR")} km
-              </p>
-              <div className="pt-1 border-t border-white/15 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-100">
-                <span>
-                  Viajes: <strong>{viajesChoferMes.length}</strong>
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <Snowflake className="w-3.5 h-3.5 text-cyan-200" />
-                  Zona fría:{" "}
-                  <strong>
-                    {totalKmZonaFriaMes.toLocaleString("es-AR")} km
-                  </strong>
-                </span>
-              </div>
+              )}
             </div>
 
-            {/* Cuadro Verde: Pagos / Adelantos */}
-            <div className="rounded-3xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white p-5 shadow-sm flex flex-col justify-between space-y-3">
+            <button
+              type="button"
+              onClick={toggleVerViajes}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 transition cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              {mostrarViajesDetalle ? "Ocultar viajes" : "Ver viajes"}
+            </button>
+          </div>
+
+          {/* Dos cuadros grandes: Sueldo, adelanto y viáticos | Licencias */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* Cuadro Verde: Sueldo, adelanto y viáticos */}
+            <div className="rounded-3xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white p-6 shadow-sm flex flex-col justify-between space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-emerald-100">
-                  Pagos / Adelantos
+                <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-100">
+                  Sueldo, adelanto y viáticos
                 </span>
                 <Wallet className="w-5 h-5 text-emerald-200" />
               </div>
 
-              <p className="text-2xl sm:text-3xl font-black">
+              <p className="text-3xl font-black font-mono">
                 {formatearMoneda(totalPagosMes)}
               </p>
 
-              <div className="pt-2 border-t border-white/15 flex items-center justify-between gap-2 text-xs">
+              <div className="pt-3 border-t border-white/15 flex flex-wrap items-center gap-2 text-xs">
                 <button
                   type="button"
-                  onClick={() => toggleVistaPagos("historial")}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold transition cursor-pointer ${
+                  onClick={toggleHistorialPagos}
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition cursor-pointer ${
                     vistaPagos === "historial"
-                      ? "bg-white text-emerald-800"
+                      ? "bg-white text-emerald-900"
                       : "bg-white/15 hover:bg-white/25 text-white"
                   }`}
                 >
@@ -1115,52 +1131,78 @@ export default function ChoferesPage() {
 
                 <button
                   type="button"
-                  onClick={() => toggleVistaPagos("form")}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold transition cursor-pointer ${
-                    vistaPagos === "form"
-                      ? "bg-white text-emerald-800"
+                  onClick={() => abrirFormNovedad("ADELANTO")}
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition cursor-pointer ${
+                    vistaPagos === "form" && formNovedad.tipo === "ADELANTO"
+                      ? "bg-white text-emerald-900"
                       : "bg-white/15 hover:bg-white/25 text-white"
                   }`}
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Cargar adelanto
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => abrirFormNovedad("VIATICO")}
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition cursor-pointer ${
+                    vistaPagos === "form" && formNovedad.tipo === "VIATICO"
+                      ? "bg-white text-emerald-900"
+                      : "bg-white/15 hover:bg-white/25 text-white"
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Cargar viático
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => abrirFormNovedad("SUELDO")}
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition cursor-pointer ${
+                    vistaPagos === "form" && formNovedad.tipo === "SUELDO"
+                      ? "bg-white text-emerald-900"
+                      : "bg-white/15 hover:bg-white/25 text-white"
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Cargar sueldo
+                </button>
               </div>
             </div>
 
             {/* Cuadro Naranja: Licencias */}
-            <div className="rounded-3xl bg-gradient-to-br from-amber-500 to-orange-600 text-white p-5 shadow-sm flex flex-col justify-between space-y-3">
+            <div className="rounded-3xl bg-gradient-to-br from-amber-500 to-orange-600 text-white p-6 shadow-sm flex flex-col justify-between space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-amber-100">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-amber-100">
                   Licencias
                 </span>
                 <FileText className="w-5 h-5 text-amber-100" />
               </div>
 
               <div>
-                <p className="text-2xl sm:text-3xl font-black">
+                <p className="text-3xl font-black">
                   {totalDiasLicenciaMes}{" "}
                   {totalDiasLicenciaMes === 1 ? "día" : "días"}
                 </p>
                 {licenciaActivaHoy ? (
-                  <p className="mt-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-950/75 text-rose-100 text-[11px] font-bold">
+                  <p className="mt-1.5 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-950/75 text-rose-100 text-[11px] font-bold">
                     <AlertTriangle className="w-3.5 h-3.5 text-rose-300 shrink-0" />
                     De licencia hoy ({licenciaActivaHoy.diagnostico})
                   </p>
                 ) : (
-                  <p className="mt-1 text-[11px] text-amber-100">
+                  <p className="mt-1.5 text-xs text-amber-100">
                     Sin licencia activa hoy
                   </p>
                 )}
               </div>
 
-              <div className="pt-2 border-t border-white/15 flex items-center justify-between gap-2 text-xs">
+              <div className="pt-3 border-t border-white/15 flex flex-wrap items-center gap-2 text-xs">
                 <button
                   type="button"
                   onClick={() => toggleVistaLicencias("historial")}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold transition cursor-pointer ${
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition cursor-pointer ${
                     vistaLicencias === "historial"
-                      ? "bg-white text-amber-800"
+                      ? "bg-white text-amber-900"
                       : "bg-white/15 hover:bg-white/25 text-white"
                   }`}
                 >
@@ -1171,9 +1213,9 @@ export default function ChoferesPage() {
                 <button
                   type="button"
                   onClick={() => toggleVistaLicencias("form")}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold transition cursor-pointer ${
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition cursor-pointer ${
                     vistaLicencias === "form"
-                      ? "bg-white text-amber-800"
+                      ? "bg-white text-amber-900"
                       : "bg-white/15 hover:bg-white/25 text-white"
                   }`}
                 >
@@ -1184,18 +1226,330 @@ export default function ChoferesPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Columna izquierda: Viajes */}
-            <div className="lg:col-span-6 bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-4">
+          {/* Paneles desplegables */}
+          {(vistaPagos || vistaLicencias) && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+              {/* Lado izquierdo: Sueldo / Adelanto / Viáticos */}
+              <div className="space-y-4">
+                {vistaPagos === "form" && (
+                  <div className="bg-white rounded-3xl border border-emerald-200 shadow-xs p-5 space-y-3">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                      <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
+                        <Wallet className="w-4 h-4 text-emerald-600" />
+                        Cargar{" "}
+                        {(
+                          ETIQUETA_TIPO_NOVEDAD[formNovedad.tipo] ||
+                          formNovedad.tipo
+                        ).toLowerCase()}
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => setVistaPagos(null)}
+                        className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <form
+                      onSubmit={handleCrearNovedad}
+                      className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs"
+                    >
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Fecha
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={formNovedad.fecha}
+                          onChange={(e) =>
+                            setFormNovedad({
+                              ...formNovedad,
+                              fecha: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Monto $
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          required
+                          placeholder="0.00"
+                          value={formNovedad.monto}
+                          onChange={(e) =>
+                            setFormNovedad({
+                              ...formNovedad,
+                              monto: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Observaciones
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Opcional"
+                          value={formNovedad.observaciones}
+                          onChange={(e) =>
+                            setFormNovedad({
+                              ...formNovedad,
+                              observaciones: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                        />
+                      </div>
+                      <div className="sm:col-span-2 flex justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setVistaPagos(null)}
+                          className="px-3 py-1.5 rounded-xl text-slate-600 hover:bg-slate-100 font-semibold cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={guardandoNovedad}
+                          className="neuro-btn-add px-4 py-1.5 rounded-xl text-white font-semibold cursor-pointer"
+                        >
+                          {guardandoNovedad ? "Guardando..." : "Guardar"}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                )}
+
+                {vistaPagos === "historial" && (
+                  <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-3">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                      <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
+                        <Wallet className="w-4 h-4 text-emerald-600" />
+                        Historial de sueldos, adelantos y viáticos
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => setVistaPagos(null)}
+                        className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {pagosChoferMes.length === 0 ? (
+                      <p className="text-sm text-slate-500 py-3 text-center">
+                        No hay movimientos registrados en este período.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-slate-100">
+                        {pagosChoferMes.map((n) => (
+                          <div
+                            key={n.id}
+                            className="py-2.5 flex items-center justify-between gap-3 text-xs sm:text-sm"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-800 truncate">
+                                {ETIQUETA_TIPO_NOVEDAD[n.tipo] || n.tipo} ·{" "}
+                                {formatearFecha(n.fecha)}
+                              </p>
+                              {n.observaciones && (
+                                <p className="text-xs text-slate-500 truncate">
+                                  {n.observaciones}
+                                </p>
+                              )}
+                            </div>
+                            <span className="font-extrabold font-mono text-emerald-700 shrink-0">
+                              {formatearMoneda(n.monto)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Lado derecho: Licencias */}
+              <div className="space-y-4">
+                {vistaLicencias === "form" && (
+                  <div className="bg-white rounded-3xl border border-amber-200 shadow-xs p-5 space-y-3">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                      <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
+                        <FileText className="w-4 h-4 text-amber-600" />
+                        Cargar licencia
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => setVistaLicencias(null)}
+                        className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <form
+                      onSubmit={handleCrearLicencia}
+                      className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs"
+                    >
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Fecha de inicio *
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={formLicencia.fecha_inicio}
+                          onChange={(e) =>
+                            setFormLicencia({
+                              ...formLicencia,
+                              fecha_inicio: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Fecha final
+                        </label>
+                        <input
+                          type="date"
+                          value={formLicencia.fecha_fin}
+                          onChange={(e) =>
+                            setFormLicencia({
+                              ...formLicencia,
+                              fecha_fin: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Diagnóstico *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="Detalle o diagnóstico de la licencia"
+                          value={formLicencia.diagnostico}
+                          onChange={(e) =>
+                            setFormLicencia({
+                              ...formLicencia,
+                              diagnostico: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                        />
+                      </div>
+                      <div className="sm:col-span-2 flex justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setVistaLicencias(null)}
+                          className="px-3 py-1.5 rounded-xl text-slate-600 hover:bg-slate-100 font-semibold cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={guardandoLicencia}
+                          className="neuro-btn-add px-4 py-1.5 rounded-xl text-white font-semibold cursor-pointer"
+                        >
+                          {guardandoLicencia ? "Guardando..." : "Guardar"}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                )}
+
+                {vistaLicencias === "historial" && (
+                  <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-3">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                      <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
+                        <FileText className="w-4 h-4 text-amber-600" />
+                        Historial de licencias
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => setVistaLicencias(null)}
+                        className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {licenciasChoferMes.length === 0 ? (
+                      <p className="text-sm text-slate-500 py-3 text-center">
+                        No hay licencias registradas en este período.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-slate-100">
+                        {licenciasChoferMes.map((lic) => {
+                          const diasLic = calcularDiasLicencia(lic);
+                          const activaHoy = estaDeLicenciaHoy(lic);
+                          return (
+                            <div
+                              key={lic.id}
+                              className="py-2.5 flex items-start justify-between gap-3 text-xs sm:text-sm"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <p className="font-bold text-slate-800">
+                                    {lic.diagnostico}
+                                  </p>
+                                  {activaHoy && (
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-100 text-rose-700">
+                                      Activa hoy
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-slate-500">
+                                  {formatearFecha(lic.fecha_inicio)}
+                                  {lic.fecha_fin
+                                    ? ` → ${formatearFecha(lic.fecha_fin)}`
+                                    : " · En curso"}
+                                </p>
+                              </div>
+                              <span className="font-bold text-amber-700 shrink-0">
+                                {diasLic} {diasLic === 1 ? "día" : "días"}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Tabla de viajes desplegable desde "Ver viajes" */}
+          {mostrarViajesDetalle && (
+            <div
+              ref={viajesSectionRef}
+              className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-4"
+            >
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
                   <Truck className="w-4 h-4 text-sky-600" />
                   Viajes ({viajesChoferMes.length})
                 </h2>
-                <span className="text-xs font-bold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-full">
-                  {totalKmMes.toLocaleString("es-AR")} km · Fría:{" "}
-                  {totalKmZonaFriaMes.toLocaleString("es-AR")} km
-                </span>
+                <button
+                  type="button"
+                  onClick={() => setMostrarViajesDetalle(false)}
+                  className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
 
               {viajesChoferMes.length === 0 ? (
@@ -1256,318 +1610,7 @@ export default function ChoferesPage() {
                 </div>
               )}
             </div>
-
-            {/* Columna derecha: Se despliegan únicamente al tocar Ver historial o Cargar */}
-            <div className="lg:col-span-6 space-y-6">
-              {vistaPagos === "form" && (
-                <div className="bg-white rounded-3xl border border-emerald-200 shadow-xs p-5 space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-                    <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
-                      <Wallet className="w-4 h-4 text-emerald-600" />
-                      Cargar adelanto / pago
-                    </h2>
-                    <button
-                      type="button"
-                      onClick={() => setVistaPagos(null)}
-                      className="text-slate-400 hover:text-slate-600 cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <form
-                    onSubmit={handleCrearNovedad}
-                    className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs"
-                  >
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Fecha
-                      </label>
-                      <input
-                        type="date"
-                        required
-                        value={formNovedad.fecha}
-                        onChange={(e) =>
-                          setFormNovedad({
-                            ...formNovedad,
-                            fecha: e.target.value,
-                          })
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Concepto
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="Ej. ADELANTO, SUELDO"
-                        value={formNovedad.tipo}
-                        onChange={(e) =>
-                          setFormNovedad({
-                            ...formNovedad,
-                            tipo: e.target.value,
-                          })
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Monto $
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        required
-                        placeholder="0.00"
-                        value={formNovedad.monto}
-                        onChange={(e) =>
-                          setFormNovedad({
-                            ...formNovedad,
-                            monto: e.target.value,
-                          })
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Observaciones
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="Opcional"
-                        value={formNovedad.observaciones}
-                        onChange={(e) =>
-                          setFormNovedad({
-                            ...formNovedad,
-                            observaciones: e.target.value,
-                          })
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
-                      />
-                    </div>
-                    <div className="sm:col-span-2 flex justify-end gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => setVistaPagos(null)}
-                        className="px-3 py-1.5 rounded-xl text-slate-600 hover:bg-slate-100 font-semibold cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={guardandoNovedad}
-                        className="neuro-btn-add px-4 py-1.5 rounded-xl text-white font-semibold cursor-pointer"
-                      >
-                        {guardandoNovedad ? "Guardando..." : "Guardar"}
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              )}
-
-              {vistaPagos === "historial" && (
-                <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-                    <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
-                      <Wallet className="w-4 h-4 text-emerald-600" />
-                      Historial de pagos / adelantos
-                    </h2>
-                    <button
-                      type="button"
-                      onClick={() => setVistaPagos(null)}
-                      className="text-slate-400 hover:text-slate-600 cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  {pagosChoferMes.length === 0 ? (
-                    <p className="text-sm text-slate-500 py-3 text-center">
-                      No hay pagos registrados en este período.
-                    </p>
-                  ) : (
-                    <div className="divide-y divide-slate-100">
-                      {pagosChoferMes.map((n) => (
-                        <div
-                          key={n.id}
-                          className="py-2.5 flex items-center justify-between gap-3 text-xs sm:text-sm"
-                        >
-                          <div className="min-w-0">
-                            <p className="font-bold text-slate-800 truncate">
-                              {n.tipo} · {formatearFecha(n.fecha)}
-                            </p>
-                            {n.observaciones && (
-                              <p className="text-xs text-slate-500 truncate">
-                                {n.observaciones}
-                              </p>
-                            )}
-                          </div>
-                          <span className="font-extrabold text-emerald-700 shrink-0">
-                            {formatearMoneda(n.monto)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {vistaLicencias === "form" && (
-                <div className="bg-white rounded-3xl border border-amber-200 shadow-xs p-5 space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-                    <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
-                      <FileText className="w-4 h-4 text-amber-600" />
-                      Cargar licencia
-                    </h2>
-                    <button
-                      type="button"
-                      onClick={() => setVistaLicencias(null)}
-                      className="text-slate-400 hover:text-slate-600 cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <form
-                    onSubmit={handleCrearLicencia}
-                    className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs"
-                  >
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Fecha de inicio *
-                      </label>
-                      <input
-                        type="date"
-                        required
-                        value={formLicencia.fecha_inicio}
-                        onChange={(e) =>
-                          setFormLicencia({
-                            ...formLicencia,
-                            fecha_inicio: e.target.value,
-                          })
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Fecha final
-                      </label>
-                      <input
-                        type="date"
-                        value={formLicencia.fecha_fin}
-                        onChange={(e) =>
-                          setFormLicencia({
-                            ...formLicencia,
-                            fecha_fin: e.target.value,
-                          })
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
-                      />
-                    </div>
-                    <div className="sm:col-span-2">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Diagnóstico *
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="Detalle o diagnóstico de la licencia"
-                        value={formLicencia.diagnostico}
-                        onChange={(e) =>
-                          setFormLicencia({
-                            ...formLicencia,
-                            diagnostico: e.target.value,
-                          })
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
-                      />
-                    </div>
-                    <div className="sm:col-span-2 flex justify-end gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => setVistaLicencias(null)}
-                        className="px-3 py-1.5 rounded-xl text-slate-600 hover:bg-slate-100 font-semibold cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={guardandoLicencia}
-                        className="neuro-btn-add px-4 py-1.5 rounded-xl text-white font-semibold cursor-pointer"
-                      >
-                        {guardandoLicencia ? "Guardando..." : "Guardar"}
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              )}
-
-              {vistaLicencias === "historial" && (
-                <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-                    <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
-                      <FileText className="w-4 h-4 text-amber-600" />
-                      Historial de licencias
-                    </h2>
-                    <button
-                      type="button"
-                      onClick={() => setVistaLicencias(null)}
-                      className="text-slate-400 hover:text-slate-600 cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  {licenciasChoferMes.length === 0 ? (
-                    <p className="text-sm text-slate-500 py-3 text-center">
-                      No hay licencias registradas en este período.
-                    </p>
-                  ) : (
-                    <div className="divide-y divide-slate-100">
-                      {licenciasChoferMes.map((lic) => {
-                        const diasLic = calcularDiasLicencia(lic);
-                        const activaHoy = estaDeLicenciaHoy(lic);
-                        return (
-                          <div
-                            key={lic.id}
-                            className="py-2.5 flex items-start justify-between gap-3 text-xs sm:text-sm"
-                          >
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <p className="font-bold text-slate-800">
-                                  {lic.diagnostico}
-                                </p>
-                                {activaHoy && (
-                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-100 text-rose-700">
-                                    Activa hoy
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-xs text-slate-500">
-                                {formatearFecha(lic.fecha_inicio)}
-                                {lic.fecha_fin
-                                  ? ` → ${formatearFecha(lic.fecha_fin)}`
-                                  : " · En curso"}
-                              </p>
-                            </div>
-                            <span className="font-bold text-amber-700 shrink-0">
-                              {diasLic} {diasLic === 1 ? "día" : "días"}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
+          )}
         </div>
       )}
 

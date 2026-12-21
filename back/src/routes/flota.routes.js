@@ -3,6 +3,7 @@ import {
   listarCamiones,
   crearCamion,
   actualizarCamion,
+  renovarVencimientoCamion,
   listarChoferes,
   crearChofer,
   listarNovedadesChofer,
@@ -18,11 +19,13 @@ const router = Router();
 router.get("/camiones", listarCamiones);
 router.post("/camiones", crearCamion);
 router.put("/camiones/:id", actualizarCamion);
+router.post("/camiones/:id/renovar-vencimiento", renovarVencimientoCamion);
 
 router.get("/choferes", listarChoferes);
 router.post("/choferes", crearChofer);
 
 router.get("/novedades", listarNovedadesChofer);
+router.get("/novedades-chofer", listarNovedadesChofer);
 router.post("/novedades", crearNovedadChofer);
 
 router.get("/services", listarServices);

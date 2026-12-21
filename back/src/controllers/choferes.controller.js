@@ -1,5 +1,7 @@
 import pool from "../config/db.js";
 
+const TIPOS_NOVEDAD_VALIDOS = new Set(["ADELANTO", "VIATICO", "SUELDO"]);
+
 export const listarChoferes = async (req, res) => {
   try {
     const incluirInactivos = req.query.incluirInactivos === "1";
@@ -18,7 +20,29 @@ export const listarChoferes = async (req, res) => {
 
     res.json(rows);
   } catch (err) {
+    console.error("[listarChoferes]", err);
     res.status(500).json({ error: err.message || "Error al listar choferes" });
+  }
+};
+
+export const listarNovedadesChofer = async (_req, res) => {
+  try {
+    const [rows] = await pool.query(`
+      SELECT
+        cn.*,
+        ch.nombre AS chofer_nombre,
+        ch.apellido AS chofer_apellido
+      FROM chofer_novedades cn
+      LEFT JOIN choferes ch ON ch.id = cn.chofer_id
+      ORDER BY cn.fecha DESC, cn.id DESC
+    `);
+
+    res.json(rows);
+  } catch (err) {
+    console.error("[listarNovedadesChofer]", err);
+    res
+      .status(500)
+      .json({ error: err.message || "Error al listar novedades de choferes" });
   }
 };
 
@@ -85,6 +109,7 @@ export const obtenerChoferDetalle = async (req, res) => {
       viajes,
     });
   } catch (err) {
+    console.error("[obtenerChoferDetalle]", err);
     res
       .status(500)
       .json({ error: err.message || "Error al obtener detalle del chofer" });
@@ -105,6 +130,10 @@ export const crearChofer = async (req, res) => {
       camion_habitual_id,
       foto_url,
     } = req.body;
+
+    if (!nombre || !String(nombre).trim()) {
+      return res.status(400).json({ error: "El nombre es obligatorio" });
+    }
 
     const fotoFinal = req.file
       ? `data:${req.file.mimetype};base64,${req.file.buffer.toString("base64")}`
@@ -127,7 +156,7 @@ export const crearChofer = async (req, res) => {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
       `,
       [
-        nombre?.trim(),
+        nombre.trim(),
         apellido?.trim() || null,
         cuil?.trim() || null,
         telefono?.trim() || null,
@@ -145,6 +174,7 @@ export const crearChofer = async (req, res) => {
     ]);
     res.status(201).json(creado);
   } catch (err) {
+    console.error("[crearChofer]", err);
     res.status(500).json({ error: err.message || "Error al crear chofer" });
   }
 };
@@ -165,9 +195,20 @@ export const actualizarChofer = async (req, res) => {
       foto_url,
     } = req.body;
 
+    const [[actual]] = await pool.query(
+      "SELECT foto_url FROM choferes WHERE id = ?",
+      [id],
+    );
+
+    if (!actual) {
+      return res.status(404).json({ error: "Chofer no encontrado" });
+    }
+
     const fotoFinal = req.file
       ? `data:${req.file.mimetype};base64,${req.file.buffer.toString("base64")}`
-      : foto_url?.trim() || null;
+      : foto_url !== undefined
+        ? foto_url?.trim() || null
+        : actual.foto_url;
 
     const [result] = await pool.query(
       `
@@ -210,6 +251,7 @@ export const actualizarChofer = async (req, res) => {
     );
     res.json(actualizado);
   } catch (err) {
+    console.error("[actualizarChofer]", err);
     res
       .status(500)
       .json({ error: err.message || "Error al actualizar chofer" });
@@ -232,6 +274,7 @@ export const cambiarEstadoChofer = async (req, res) => {
 
     res.json({ id: Number(id), activo: valorActivo });
   } catch (err) {
+    console.error("[cambiarEstadoChofer]", err);
     res
       .status(500)
       .json({ error: err.message || "Error al cambiar estado del chofer" });
@@ -242,6 +285,30 @@ export const crearNovedadChofer = async (req, res) => {
   try {
     const { id } = req.params;
     const { fecha, tipo, monto, dias, observaciones } = req.body;
+
+    const tipoNormalizado = String(tipo || "")
+      .trim()
+      .toUpperCase();
+
+    if (!fecha || !TIPOS_NOVEDAD_VALIDOS.has(tipoNormalizado)) {
+      return res.status(400).json({
+        error: "Tipo inválido. Usá ADELANTO, VIATICO o SUELDO",
+      });
+    }
+
+    const [[chofer]] = await pool.query(
+      "SELECT id FROM choferes WHERE id = ?",
+      [id],
+    );
+
+    if (!chofer) {
+      return res.status(404).json({ error: "Chofer no encontrado" });
+    }
+
+    const montoNum = monto !== "" && monto != null ? Number(monto) : null;
+    if (montoNum == null || Number.isNaN(montoNum) || montoNum <= 0) {
+      return res.status(400).json({ error: "Ingresá un monto válido" });
+    }
 
     const [result] = await pool.query(
       `
@@ -255,10 +322,10 @@ export const crearNovedadChofer = async (req, res) => {
       ) VALUES (?, ?, ?, ?, ?, ?)
       `,
       [
-        id,
+        Number(id),
         fecha,
-        tipo,
-        monto !== "" && monto != null ? Number(monto) : null,
+        tipoNormalizado,
+        montoNum,
         dias !== "" && dias != null ? Number(dias) : null,
         observaciones?.trim() || null,
       ],
@@ -270,6 +337,7 @@ export const crearNovedadChofer = async (req, res) => {
     );
     res.status(201).json(nueva);
   } catch (err) {
+    console.error("[crearNovedadChofer]", err);
     res
       .status(500)
       .json({ error: err.message || "Error al registrar novedad" });
@@ -287,6 +355,15 @@ export const crearLicenciaChofer = async (req, res) => {
         .json({ error: "Completá la fecha de inicio y el diagnóstico" });
     }
 
+    const [[chofer]] = await pool.query(
+      "SELECT id FROM choferes WHERE id = ?",
+      [id],
+    );
+
+    if (!chofer) {
+      return res.status(404).json({ error: "Chofer no encontrado" });
+    }
+
     const [result] = await pool.query(
       `
       INSERT INTO chofer_licencias (
@@ -296,7 +373,7 @@ export const crearLicenciaChofer = async (req, res) => {
         diagnostico
       ) VALUES (?, ?, ?, ?)
       `,
-      [id, fecha_inicio, fecha_fin || null, String(diagnostico).trim()],
+      [Number(id), fecha_inicio, fecha_fin || null, String(diagnostico).trim()],
     );
 
     const [[creada]] = await pool.query(
@@ -306,6 +383,7 @@ export const crearLicenciaChofer = async (req, res) => {
 
     res.status(201).json(creada);
   } catch (err) {
+    console.error("[crearLicenciaChofer]", err);
     res
       .status(500)
       .json({ error: err.message || "Error al registrar la licencia" });

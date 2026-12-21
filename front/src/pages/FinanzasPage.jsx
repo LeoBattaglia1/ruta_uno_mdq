@@ -7,10 +7,11 @@ import {
   Eye,
   Fuel,
   ListOrdered,
+  Pencil,
   Plus,
   Scale,
   Truck,
-  Wallet,
+  Wrench,
   X,
 } from "lucide-react";
 import { apiRequest } from "../api/client";
@@ -26,7 +27,7 @@ function mesActualISO() {
 
 function rangoSemanaDeFecha(fechaBaseISO) {
   const base = parseFechaLocal(fechaBaseISO) || new Date();
-  const dia = base.getDay(); // 0 = dom, 1 = lun...
+  const dia = base.getDay();
   const diff = dia === 0 ? -6 : 1 - dia;
   const lunes = new Date(
     base.getFullYear(),
@@ -94,8 +95,77 @@ function estaViajeSaldado(v) {
   return false;
 }
 
+function clasificarConceptoSalida(op) {
+  const texto =
+    `${op.tipo_concepto || ""} ${op.concepto || ""} ${op.observaciones || ""} ${op.proveedor_rubro || ""}`.toUpperCase();
+  if (texto.includes("REPARAC")) return "REPARACIÓN";
+  if (texto.includes("SERVICE")) return "SERVICE";
+  if (texto.includes("SEGURO")) return "SEGURO";
+  if (texto.includes("VTV")) return "VTV";
+  if (texto.includes("HABILITAC")) return "HABILITACIÓN";
+  if (texto.includes("COMBUSTIBLE") || texto.includes("GASOIL"))
+    return "COMBUSTIBLE";
+  return op.proveedor_nombre || "GASTO";
+}
+
+function resumirSalidaOrden(op, mapaCamiones) {
+  const rubro = clasificarConceptoSalida(op);
+  const camionLabel =
+    op.camion_marca_modelo ||
+    op.camion_patente ||
+    (op.camion_id ? mapaCamiones.get(Number(op.camion_id)) : "") ||
+    "";
+
+  if (rubro === "REPARACIÓN" || rubro === "SERVICE") {
+    const tipoDetalle =
+      op.detalle_servicio ||
+      op.concepto ||
+      (rubro === "REPARACIÓN" ? "Reparación" : "Service");
+    return {
+      rubro,
+      detalle: `${tipoDetalle}${camionLabel ? ` · ${camionLabel}` : ""}`,
+    };
+  }
+
+  if (rubro === "SEGURO" || rubro === "VTV" || rubro === "HABILITACIÓN") {
+    return {
+      rubro,
+      detalle: `${rubro.toLowerCase()}${camionLabel ? ` · ${camionLabel}` : op.proveedor_nombre ? ` · ${op.proveedor_nombre}` : ""}`,
+    };
+  }
+
+  const base = op.proveedor_nombre || op.concepto || "Gasto";
+  return {
+    rubro,
+    detalle: `${base}${camionLabel ? ` · ${camionLabel}` : ""}`,
+  };
+}
+
+function prorratearSeleccionServices(
+  idsSeleccionados,
+  servicesMap,
+  importeTotal,
+) {
+  const total = Math.max(0, Number(importeTotal) || 0);
+  let restante = Number(total.toFixed(2));
+  const resultado = {};
+
+  for (const rawId of idsSeleccionados) {
+    const id = Number(rawId);
+    const srv = servicesMap.get(id);
+    const tope = Math.max(0, Number(srv?.saldo_pendiente ?? 0));
+    const asignado = Number(Math.min(tope, restante).toFixed(2));
+    resultado[id] = asignado;
+    restante = Math.max(0, Number((restante - asignado).toFixed(2)));
+  }
+
+  return resultado;
+}
+
 const EMPTY_ORDEN_PAGO = {
+  modo: "GASTO",
   proveedor_id: "",
+  camion_id: "",
   fecha: hoyISO(),
   metodo_pago: "TRANSFERENCIA",
   numero_referencia: "",
@@ -103,7 +173,7 @@ const EMPTY_ORDEN_PAGO = {
   fecha_vencimiento: "",
   importe_total: "",
   observaciones: "",
-  ids_seleccionados: [],
+  services_seleccionados: {},
 };
 
 const EMPTY_COBRO = {
@@ -121,34 +191,38 @@ const EMPTY_COBRO = {
 export default function FinanzasPage() {
   const [clientes, setClientes] = useState([]);
   const [proveedores, setProveedores] = useState([]);
+  const [choferes, setChoferes] = useState([]);
+  const [camiones, setCamiones] = useState([]);
   const [estaciones, setEstaciones] = useState([]);
   const [viajes, setViajes] = useState([]);
   const [consumos, setConsumos] = useState([]);
-  const [comprasGastos, setComprasGastos] = useState([]);
+  const [services, setServices] = useState([]);
   const [ordenesPago, setOrdenesPago] = useState([]);
-  const [cobros, setCobros] = useState([]);
+  const [novedadesChofer, setNovedadesChofer] = useState([]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [avisoOk, setAvisoOk] = useState("");
 
-  // Solapas: 'clientes' | 'resumen' | 'ordenes_pago' | 'cobros'
-  const [tab, setTab] = useState("clientes");
+  const [tab, setTab] = useState("resumen");
 
-  // Filtro interno de la solapa Resumen: por defecto 'mensual'
-  const [frecuenciaResumen, setFrecuenciaResumen] = useState("mensual"); // 'mensual' | 'semanal' | 'dia'
+  const [frecuenciaResumen, setFrecuenciaResumen] = useState("mensual");
   const [mesResumen, setMesResumen] = useState(mesActualISO);
   const [fechaRefSemana, setFechaRefSemana] = useState(hoyISO);
   const [fechaDiaResumen, setFechaDiaResumen] = useState(hoyISO);
 
   const [clienteExpandidoId, setClienteExpandidoId] = useState(null);
-  const [fechasCierreCliente, setFechasCierreCliente] = useState({});
   const [confirmSaldarCuenta, setConfirmSaldarCuenta] = useState(null);
   const [saldandoClienteId, setSaldandoClienteId] = useState(null);
 
   const [modalPagoOpen, setModalPagoOpen] = useState(false);
   const [formPago, setFormPago] = useState(EMPTY_ORDEN_PAGO);
+  const [mostrarObsPago, setMostrarObsPago] = useState(false);
   const [guardandoPago, setGuardandoPago] = useState(false);
+
+  const [editObsOrdenId, setEditObsOrdenId] = useState(null);
+  const [textoObsOrden, setTextoObsOrden] = useState("");
+  const [guardandoObsOrdenId, setGuardandoObsOrdenId] = useState(null);
 
   const [modalCobroOpen, setModalCobroOpen] = useState(false);
   const [formCobro, setFormCobro] = useState(EMPTY_COBRO);
@@ -158,26 +232,38 @@ export default function FinanzasPage() {
     setLoading(true);
     setError("");
     try {
-      const [clis, provs, ests, vjs, cons, compras, ordenes, cobs] =
+      const [clis, provs, chs, cams, ests, vjs, cons, srvs, ordenes, novs] =
         await Promise.all([
           apiRequest("/catalogos/clientes").catch(() => []),
           apiRequest("/catalogos/proveedores").catch(() => []),
+          apiRequest("/flota/choferes?incluirInactivos=1").catch(() =>
+            apiRequest("/flota/choferes").catch(() => []),
+          ),
+          apiRequest("/flota/camiones").catch(() =>
+            apiRequest("/catalogos/camiones").catch(() => []),
+          ),
           apiRequest("/catalogos/estaciones-cliente").catch(() => []),
           apiRequest("/viajes").catch(() => []),
           apiRequest("/flota/consumos").catch(() => []),
-          apiRequest("/finanzas/compras-gastos").catch(() => []),
+          apiRequest("/flota/services").catch(() => []),
           apiRequest("/finanzas/ordenes-pago").catch(() => []),
-          apiRequest("/finanzas/cobros").catch(() => []),
+          apiRequest("/finanzas/novedades-chofer").catch(() =>
+            apiRequest("/flota/novedades-chofer").catch(() =>
+              apiRequest("/choferes/novedades-chofer").catch(() => []),
+            ),
+          ),
         ]);
 
       setClientes(Array.isArray(clis) ? clis : []);
       setProveedores(Array.isArray(provs) ? provs : []);
+      setChoferes(Array.isArray(chs) ? chs : []);
+      setCamiones(Array.isArray(cams) ? cams : []);
       setEstaciones(Array.isArray(ests) ? ests : []);
       setViajes(Array.isArray(vjs) ? vjs : []);
       setConsumos(Array.isArray(cons) ? cons : []);
-      setComprasGastos(Array.isArray(compras) ? compras : []);
+      setServices(Array.isArray(srvs) ? srvs : []);
       setOrdenesPago(Array.isArray(ordenes) ? ordenes : []);
-      setCobros(Array.isArray(cobs) ? cobs : []);
+      setNovedadesChofer(Array.isArray(novs) ? novs : []);
     } catch (err) {
       setError(err.message || "No se pudieron cargar los datos de finanzas");
     } finally {
@@ -194,7 +280,121 @@ export default function FinanzasPage() {
     [clientes],
   );
 
-  // Planilla desglosada para la solapa Resumen (mensual por defecto, semanal o día)
+  const mapaProveedores = useMemo(
+    () => new Map(proveedores.map((p) => [Number(p.id), p])),
+    [proveedores],
+  );
+
+  const mapaChoferes = useMemo(
+    () =>
+      new Map(
+        choferes.map((c) => [
+          Number(c.id),
+          `${c.nombre || ""} ${c.apellido || ""}`.trim() || `Chofer #${c.id}`,
+        ]),
+      ),
+    [choferes],
+  );
+
+  const mapaCamiones = useMemo(
+    () =>
+      new Map(
+        camiones.map((cm) => [
+          Number(cm.id),
+          cm.marca_modelo ||
+            cm.patente ||
+            cm.dominio ||
+            cm.nombre ||
+            `Camión #${cm.id}`,
+        ]),
+      ),
+    [camiones],
+  );
+
+  const etiquetaCamion = useCallback(
+    (item) =>
+      item?.camion_marca_modelo ||
+      mapaCamiones.get(Number(item?.camion_id)) ||
+      item?.camion_patente ||
+      `Camión #${item?.camion_id}`,
+    [mapaCamiones],
+  );
+
+  const servicesPendientesPago = useMemo(() => {
+    const abonadoPorService = new Map();
+    for (const op of ordenesPago) {
+      if (Array.isArray(op.items)) {
+        for (const it of op.items) {
+          if (it.service_id != null) {
+            const id = Number(it.service_id);
+            abonadoPorService.set(
+              id,
+              (abonadoPorService.get(id) || 0) +
+                Number(it.importe_abonado || 0),
+            );
+          }
+        }
+      }
+    }
+
+    return services
+      .map((s) => {
+        const costo = Number(s.costo ?? 0);
+        const abonado = abonadoPorService.get(Number(s.id)) || 0;
+        const saldoPendiente = Math.max(
+          0,
+          Number((costo - abonado).toFixed(2)),
+        );
+        const estadoPago = String(s.estado_pago || "").toUpperCase();
+        return {
+          ...s,
+          costo,
+          monto_abonado: abonado,
+          saldo_pendiente: saldoPendiente,
+          estado_pago: estadoPago,
+        };
+      })
+      .filter((s) => {
+        if (s.estado_pago === "PAGADO") return false;
+        if (s.costo <= 0.01) return true;
+        return s.saldo_pendiente > 0.01;
+      });
+  }, [services, ordenesPago]);
+
+  const mapaServicesPendientes = useMemo(
+    () => new Map(servicesPendientesPago.map((s) => [Number(s.id), s])),
+    [servicesPendientesPago],
+  );
+
+  const abrirModalPagoService = useCallback(() => {
+    const primero = servicesPendientesPago[0];
+    const seleccionInicial = primero
+      ? { [Number(primero.id)]: Number(primero.saldo_pendiente) }
+      : {};
+    setMostrarObsPago(false);
+    setFormPago({
+      ...EMPTY_ORDEN_PAGO,
+      modo: "SERVICE",
+      camion_id: primero?.camion_id ? String(primero.camion_id) : "",
+      proveedor_id: primero?.proveedor_id ? String(primero.proveedor_id) : "",
+      services_seleccionados: seleccionInicial,
+      importe_total: primero ? String(primero.saldo_pendiente) : "",
+    });
+    setModalPagoOpen(true);
+  }, [servicesPendientesPago]);
+
+  const viajesPendientesCobroTotal = useMemo(
+    () => viajes.filter((v) => !estaViajeSaldado(v)),
+    [viajes],
+  );
+
+  const clientesConViajesPendientes = useMemo(() => {
+    const idsConPendientes = new Set(
+      viajesPendientesCobroTotal.map((v) => Number(v.cliente_id)),
+    );
+    return clientes.filter((c) => idsConPendientes.has(Number(c.id)));
+  }, [clientes, viajesPendientesCobroTotal]);
+
   const datosResumen = useMemo(() => {
     const semana = rangoSemanaDeFecha(fechaRefSemana);
 
@@ -213,57 +413,106 @@ export default function FinanzasPage() {
       return true;
     };
 
-    const entradas = cobros
-      .filter((cb) => coincideFecha(cb.fecha))
-      .map((cb) => ({
-        id: `ent-${cb.id}`,
-        fecha: cb.fecha,
-        detalle: `${mapaClientes.get(Number(cb.cliente_id))?.nombre || `Cliente #${cb.cliente_id}`} · ${cb.tipo_pago}${cb.numero_comprobante ? ` #${cb.numero_comprobante}` : ""}`,
-        monto: Number(cb.importe || 0),
-      }));
+    const entradas = viajes
+      .filter((v) => {
+        const fechaRef = v.fecha_fin_viaje || v.fecha_inicio_viaje;
+        return coincideFecha(fechaRef);
+      })
+      .map((v) => {
+        const pagado = estaViajeSaldado(v);
+        const camionLabel = v.camion_id ? etiquetaCamion(v) : "";
+        return {
+          id: `viaje-${v.id}`,
+          fecha: v.fecha_fin_viaje || v.fecha_inicio_viaje,
+          detalle: `Viaje #${v.id} · ${
+            v.cliente_nombre ||
+            mapaClientes.get(Number(v.cliente_id))?.nombre ||
+            `Cliente #${v.cliente_id}`
+          }${camionLabel ? ` · ${camionLabel}` : ""}`,
+          monto: montoDeViaje(v),
+          pagado,
+        };
+      })
+      .sort((a, b) => toFechaISO(b.fecha).localeCompare(toFechaISO(a.fecha)));
 
-    const salidas = ordenesPago
+    const salidasOrdenes = ordenesPago
       .filter((op) => coincideFecha(op.fecha))
-      .map((op) => ({
-        id: `sal-${op.id}`,
-        fecha: op.fecha,
-        detalle: `${op.proveedor_nombre || `Proveedor #${op.proveedor_id}`} · ${op.numero_orden || `OP #${op.id}`} (${op.metodo_pago})`,
-        monto: Number(op.importe_total || 0),
+      .map((op) => {
+        const { rubro, detalle } = resumirSalidaOrden(op, mapaCamiones);
+        return {
+          id: `op-${op.id}`,
+          rubro,
+          fecha: op.fecha,
+          detalle,
+          monto: Number(op.importe_total || 0),
+        };
+      });
+
+    const salidasChoferes = novedadesChofer
+      .filter((n) => coincideFecha(n.fecha))
+      .map((n) => {
+        const nombreChofer =
+          n.chofer_nombre || n.chofer_apellido
+            ? `${n.chofer_nombre || ""} ${n.chofer_apellido || ""}`.trim()
+            : mapaChoferes.get(Number(n.chofer_id)) || `Chofer #${n.chofer_id}`;
+        return {
+          id: `nov-${n.id}`,
+          rubro: n.tipo || "CHOFER",
+          fecha: n.fecha,
+          detalle: nombreChofer,
+          monto: Number(n.monto || 0),
+        };
+      });
+
+    const salidasCombustible = consumos
+      .filter((c) => coincideFecha(c.fecha) && Number(c.importe || 0) > 0)
+      .map((c) => ({
+        id: `cons-${c.id}`,
+        rubro: "COMBUSTIBLE",
+        fecha: c.fecha,
+        detalle: `${etiquetaCamion(c)}${c.litros ? ` · ${Number(c.litros).toLocaleString("es-AR")} L` : ""}`,
+        monto: Number(c.importe || 0),
       }));
 
-    const totalEntradas = entradas.reduce((a, x) => a + x.monto, 0);
+    const salidas = [
+      ...salidasOrdenes,
+      ...salidasChoferes,
+      ...salidasCombustible,
+    ].sort((a, b) => toFechaISO(b.fecha).localeCompare(toFechaISO(a.fecha)));
+
+    const totalEntradasPagadas = entradas
+      .filter((x) => x.pagado)
+      .reduce((a, x) => a + x.monto, 0);
+    const totalEntradasPendientes = entradas
+      .filter((x) => !x.pagado)
+      .reduce((a, x) => a + x.monto, 0);
     const totalSalidas = salidas.reduce((a, x) => a + x.monto, 0);
-    const diferencia = Number((totalEntradas - totalSalidas).toFixed(2));
+    const diferencia = Number((totalEntradasPagadas - totalSalidas).toFixed(2));
 
     return {
       semana,
       entradas,
       salidas,
-      totalEntradas,
+      totalEntradasPagadas,
+      totalEntradasPendientes,
       totalSalidas,
       diferencia,
     };
   }, [
-    cobros,
+    viajes,
     ordenesPago,
+    novedadesChofer,
+    consumos,
     frecuenciaResumen,
     mesResumen,
     fechaRefSemana,
     fechaDiaResumen,
     mapaClientes,
+    mapaChoferes,
+    mapaCamiones,
+    etiquetaCamion,
   ]);
 
-  // Pendientes de pago filtrados por proveedor elegido en Nueva Orden de Pago
-  const pendientesProveedorSeleccionado = useMemo(() => {
-    if (!formPago.proveedor_id) return [];
-    return comprasGastos.filter(
-      (cg) =>
-        Number(cg.proveedor_id) === Number(formPago.proveedor_id) &&
-        String(cg.estado_pago || "").toUpperCase() !== "PAGADA",
-    );
-  }, [comprasGastos, formPago.proveedor_id]);
-
-  // Viajes NO saldados ni cobrados del cliente seleccionado al registrar cobro
   const viajesPendientesClienteCobro = useMemo(() => {
     if (!formCobro.cliente_id) return [];
     return viajes
@@ -279,12 +528,11 @@ export default function FinanzasPage() {
       );
   }, [viajes, formCobro.cliente_id]);
 
-  // Cuentas por cliente habilitadas para saldar en cualquiera
   const cuentasClientes = useMemo(() => {
+    const fechaCierre = hoyISO();
     return clientes
       .filter((c) => Number(c.activo ?? 1) === 1)
       .map((cli) => {
-        const fechaCierre = fechasCierreCliente[cli.id] || hoyISO();
         const estIds = new Set(
           estaciones
             .filter((e) => Number(e.cliente_id) === Number(cli.id))
@@ -343,19 +591,12 @@ export default function FinanzasPage() {
           saldoNeto,
         };
       });
-  }, [
-    clientes,
-    estaciones,
-    proveedores,
-    viajes,
-    consumos,
-    fechasCierreCliente,
-  ]);
+  }, [clientes, estaciones, proveedores, viajes, consumos]);
 
   const ejecutarSaldarCuenta = async (cuenta) => {
+    const fechaCierre = hoyISO();
     const {
       cliente,
-      fechaCierre,
       viajesPend,
       cargasPend,
       totalViajes,
@@ -371,14 +612,14 @@ export default function FinanzasPage() {
       const detalleViajes = viajesPend.map((v) => ({
         viaje_id: Number(v.id),
         fecha: v.fecha_inicio_viaje,
-        camion_patente: v.camion_patente || null,
+        camion_patente: etiquetaCamion(v),
         importe: Number(montoDeViaje(v).toFixed(2)),
       }));
 
       const detalleCargas = cargasPend.map((c) => ({
         consumo_id: Number(c.id),
         fecha: c.fecha,
-        camion_patente: c.camion_patente || null,
+        camion_patente: etiquetaCamion(c),
         importe: Number(Number(c.importe || 0).toFixed(2)),
       }));
 
@@ -410,42 +651,103 @@ export default function FinanzasPage() {
     }
   };
 
-  const handleTogglePendientePago = (itemId) => {
+  const handleToggleServicePago = (srv) => {
+    const id = Number(srv.id);
     setFormPago((prev) => {
-      const yaEsta = prev.ids_seleccionados.includes(itemId);
-      const nuevosIds = yaEsta
-        ? prev.ids_seleccionados.filter((x) => x !== itemId)
-        : [...prev.ids_seleccionados, itemId];
+      const idsActuales = Object.keys(prev.services_seleccionados).map(Number);
+      const existe = idsActuales.includes(id);
+      const nuevosIds = existe
+        ? idsActuales.filter((x) => x !== id)
+        : [...idsActuales, id];
 
-      const sumaTildados = comprasGastos
-        .filter((cg) => nuevosIds.includes(Number(cg.id)))
-        .reduce((acc, cg) => acc + Number(cg.importe_total || 0), 0);
+      const sumaSaldos = nuevosIds.reduce(
+        (acc, sid) =>
+          acc + Number(mapaServicesPendientes.get(sid)?.saldo_pendiente || 0),
+        0,
+      );
+
+      const nuevaSeleccion = prorratearSeleccionServices(
+        nuevosIds,
+        mapaServicesPendientes,
+        sumaSaldos,
+      );
+
+      const refService =
+        servicesPendientesPago.find((s) => Number(s.id) === nuevosIds[0]) ||
+        srv;
 
       return {
         ...prev,
-        ids_seleccionados: nuevosIds,
-        importe_total: nuevosIds.length > 0 ? String(sumaTildados) : "",
+        camion_id: refService.camion_id ? String(refService.camion_id) : "",
+        proveedor_id: refService.proveedor_id
+          ? String(refService.proveedor_id)
+          : "",
+        services_seleccionados: nuevaSeleccion,
+        importe_total:
+          nuevosIds.length > 0 ? String(Number(sumaSaldos.toFixed(2))) : "",
+      };
+    });
+  };
+
+  const handleCambioImportePago = (valorStr) => {
+    setFormPago((prev) => {
+      if (prev.modo !== "SERVICE") {
+        return { ...prev, importe_total: valorStr };
+      }
+      const idsActuales = Object.keys(prev.services_seleccionados).map(Number);
+      const nuevaSeleccion =
+        idsActuales.length > 0
+          ? prorratearSeleccionServices(
+              idsActuales,
+              mapaServicesPendientes,
+              valorStr,
+            )
+          : prev.services_seleccionados;
+      return {
+        ...prev,
+        importe_total: valorStr,
+        services_seleccionados: nuevaSeleccion,
       };
     });
   };
 
   const handleRegistrarPago = async (e) => {
     e.preventDefault();
-    setGuardandoPago(true);
     setError("");
-    try {
-      const seleccionados = comprasGastos.filter((cg) =>
-        formPago.ids_seleccionados.includes(Number(cg.id)),
-      );
-      const totalOrden = Number(formPago.importe_total || 0);
 
-      const items = seleccionados.map((cg) => ({
-        compra_gasto_id: Number(cg.id),
-        importe_abonado:
-          seleccionados.length === 1
-            ? totalOrden
-            : Number(cg.importe_total || 0),
-      }));
+    const esService = formPago.modo === "SERVICE";
+    const totalOrden = Number(formPago.importe_total || 0);
+
+    const idsSeleccionados = Object.keys(formPago.services_seleccionados).map(
+      Number,
+    );
+    const seleccionFinal = esService
+      ? prorratearSeleccionServices(
+          idsSeleccionados,
+          mapaServicesPendientes,
+          totalOrden,
+        )
+      : {};
+
+    const items = esService
+      ? Object.entries(seleccionFinal)
+          .map(([serviceId, monto]) => ({
+            compra_gasto_id: null,
+            service_id: Number(serviceId),
+            importe_abonado: Number(monto || 0),
+          }))
+          .filter((it) => it.service_id > 0)
+      : [];
+
+    if (esService && items.length === 0) {
+      setError("Seleccioná al menos un service o reparación para abonar.");
+      return;
+    }
+
+    setGuardandoPago(true);
+    try {
+      const esOtros =
+        !formPago.proveedor_id || formPago.proveedor_id === "OTROS";
 
       const extraCheque = [
         formPago.banco ? `Banco: ${formPago.banco}` : null,
@@ -456,30 +758,62 @@ export default function FinanzasPage() {
         .filter(Boolean)
         .join(" · ");
 
-      const obsFinal = [formPago.observaciones, extraCheque]
+      const obsFinal = [
+        formPago.observaciones?.trim() || null,
+        extraCheque || null,
+      ]
         .filter(Boolean)
         .join(" | ");
 
+      const payload = {
+        proveedor_id: esOtros ? null : Number(formPago.proveedor_id),
+        fecha: formPago.fecha,
+        metodo_pago: formPago.metodo_pago,
+        numero_referencia: formPago.numero_referencia || null,
+        importe_total: totalOrden,
+        observaciones: obsFinal || null,
+        concepto_compra: formPago.observaciones?.trim() || null,
+        crear_compra_administrativa: !esService,
+        items,
+      };
+
       await apiRequest("/finanzas/ordenes-pago/completa", {
         method: "POST",
-        body: JSON.stringify({
-          proveedor_id: Number(formPago.proveedor_id),
-          fecha: formPago.fecha,
-          metodo_pago: formPago.metodo_pago,
-          numero_referencia: formPago.numero_referencia || null,
-          importe_total: totalOrden,
-          observaciones: obsFinal || null,
-          items,
-        }),
+        body: JSON.stringify(payload),
       });
       setModalPagoOpen(false);
       setFormPago(EMPTY_ORDEN_PAGO);
+      setMostrarObsPago(false);
       setAvisoOk("Orden de pago registrada.");
       await cargarTodo();
     } catch (err) {
       setError(err.message || "No se pudo registrar la orden de pago");
     } finally {
       setGuardandoPago(false);
+    }
+  };
+
+  const handleGuardarObservacionOrden = async (op) => {
+    setGuardandoObsOrdenId(op.id);
+    setError("");
+    try {
+      await apiRequest(`/finanzas/ordenes-pago/${op.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ observaciones: textoObsOrden.trim() || null }),
+      });
+      setOrdenesPago((prev) =>
+        prev.map((item) =>
+          item.id === op.id
+            ? { ...item, observaciones: textoObsOrden.trim() || null }
+            : item,
+        ),
+      );
+      setEditObsOrdenId(null);
+      setAvisoOk("Observación actualizada.");
+    } catch (err) {
+      setError(err.message || "No se pudo actualizar la observación");
+    } finally {
+      setGuardandoObsOrdenId(null);
     }
   };
 
@@ -499,23 +833,26 @@ export default function FinanzasPage() {
     setFormCobro((prev) => ({
       ...prev,
       viaje_id: nuevoViajeId,
-      importe: viajeObj ? String(montoDeViaje(viajeObj) || "") : prev.importe,
+      importe: viajeObj ? String(montoDeViaje(viajeObj) || "") : "",
     }));
   };
 
   const handleRegistrarCobro = async (e) => {
     e.preventDefault();
+    if (!formCobro.cliente_id || !formCobro.viaje_id) {
+      setError("Seleccioná un cliente y un viaje pendiente para cobrar.");
+      return;
+    }
+
     setGuardandoCobro(true);
     setError("");
     try {
-      const viajeObj = formCobro.viaje_id
-        ? viajesPendientesClienteCobro.find(
-            (v) => Number(v.id) === Number(formCobro.viaje_id),
-          )
-        : null;
+      const viajeObj = viajesPendientesClienteCobro.find(
+        (v) => Number(v.id) === Number(formCobro.viaje_id),
+      );
 
       const detalleViaje = viajeObj
-        ? `Viaje #${viajeObj.id} (${formatearFecha(viajeObj.fecha_inicio_viaje)}${viajeObj.camion_patente ? ` · ${viajeObj.camion_patente}` : ""})`
+        ? `Viaje #${viajeObj.id} (${formatearFecha(viajeObj.fecha_inicio_viaje)} · ${etiquetaCamion(viajeObj)})`
         : null;
 
       const detalleExtra = [
@@ -530,7 +867,7 @@ export default function FinanzasPage() {
         method: "POST",
         body: JSON.stringify({
           cliente_id: Number(formCobro.cliente_id),
-          viaje_id: viajeObj ? Number(viajeObj.id) : null,
+          viaje_id: Number(formCobro.viaje_id),
           fecha: formCobro.fecha,
           tipo_pago: formCobro.tipo_pago,
           numero_comprobante: formCobro.numero_comprobante || null,
@@ -541,7 +878,7 @@ export default function FinanzasPage() {
       });
       setModalCobroOpen(false);
       setFormCobro(EMPTY_COBRO);
-      setAvisoOk("Cobro registrado.");
+      setAvisoOk("Cobro de viaje registrado y viaje marcado como saldado.");
       await cargarTodo();
     } catch (err) {
       setError(err.message || "No se pudo registrar el cobro");
@@ -558,46 +895,67 @@ export default function FinanzasPage() {
     String(formCobro.tipo_pago || "").toUpperCase(),
   );
 
+  const hayViajesPendientesCobro = viajesPendientesCobroTotal.length > 0;
+  const cantidadServicesPendientes = servicesPendientesPago.length;
+
+  const nombreProveedorBloqueado = formPago.proveedor_id
+    ? mapaProveedores.get(Number(formPago.proveedor_id))?.nombre ||
+      `Proveedor #${formPago.proveedor_id}`
+    : "Sin proveedor";
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl sm:text-3xl font-bold text-slate-800">
-          Finanzas
-        </h1>
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-indigo-900 via-blue-800 to-sky-700 text-white p-5 sm:p-6 shadow-md">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+            Finanzas
+          </h1>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setTab("ordenes_pago")}
-            className="neuro-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-bold text-slate-700 cursor-pointer"
-          >
-            <ListOrdered className="w-4 h-4 text-indigo-700" />
-            Ver órdenes de pago ({ordenesPago.length})
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={!hayViajesPendientesCobro}
+              onClick={() => {
+                setFormCobro(EMPTY_COBRO);
+                setModalCobroOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 disabled:opacity-45 disabled:cursor-not-allowed shadow-sm transition cursor-pointer"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              Cobrar viaje
+              {hayViajesPendientesCobro && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[11px] bg-slate-950/15">
+                  {viajesPendientesCobroTotal.length}
+                </span>
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setFormCobro(EMPTY_COBRO);
-              setModalCobroOpen(true);
-            }}
-            className="neuro-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-bold text-slate-700 cursor-pointer"
-          >
-            <Plus className="w-4 h-4 text-emerald-700" />
-            Registrar cobro
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMostrarObsPago(false);
+                setFormPago({ ...EMPTY_ORDEN_PAGO, modo: "GASTO" });
+                setModalPagoOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-sm transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Nueva orden de pago
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setFormPago(EMPTY_ORDEN_PAGO);
-              setModalPagoOpen(true);
-            }}
-            className="neuro-btn-add inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold text-white cursor-pointer"
-          >
-            <Wallet className="w-4 h-4" />
-            Nueva orden de pago
-          </button>
+            <button
+              type="button"
+              disabled={cantidadServicesPendientes === 0}
+              onClick={abrirModalPagoService}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold bg-white/95 hover:bg-white text-amber-950 disabled:opacity-45 disabled:cursor-not-allowed shadow-sm transition cursor-pointer"
+            >
+              <Wrench className="w-4 h-4" />
+              Pagar service / reparación
+              <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[11px] bg-amber-200 text-amber-950">
+                {cantidadServicesPendientes}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -620,28 +978,14 @@ export default function FinanzasPage() {
         </div>
       )}
 
-      {/* Solapas */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
         <button
           type="button"
-          onClick={() => setTab("clientes")}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl text-xs font-semibold transition cursor-pointer ${
-            tab === "clientes"
-              ? "neuro-btn-active text-white"
-              : "neuro-btn text-slate-700"
-          }`}
-        >
-          <Scale className="w-3.5 h-3.5" />
-          Clientes / Saldar
-        </button>
-
-        <button
-          type="button"
           onClick={() => setTab("resumen")}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl text-xs font-semibold transition cursor-pointer ${
+          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold transition cursor-pointer ${
             tab === "resumen"
-              ? "neuro-btn-active text-white"
-              : "neuro-btn text-slate-700"
+              ? "bg-indigo-600 text-white shadow-xs"
+              : "bg-indigo-50 text-indigo-800 hover:bg-indigo-100"
           }`}
         >
           <CalendarRange className="w-3.5 h-3.5" />
@@ -650,39 +994,231 @@ export default function FinanzasPage() {
 
         <button
           type="button"
+          onClick={() => setTab("clientes")}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold transition cursor-pointer ${
+            tab === "clientes"
+              ? "bg-sky-600 text-white shadow-xs"
+              : "bg-sky-50 text-sky-800 hover:bg-sky-100"
+          }`}
+        >
+          <Scale className="w-3.5 h-3.5" />
+          Clientes / Saldar
+        </button>
+
+        <button
+          type="button"
           onClick={() => setTab("ordenes_pago")}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl text-xs font-semibold transition cursor-pointer ${
+          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold transition cursor-pointer ${
             tab === "ordenes_pago"
-              ? "neuro-btn-active text-white"
-              : "neuro-btn text-slate-700"
+              ? "bg-amber-600 text-white shadow-xs"
+              : "bg-amber-50 text-amber-900 hover:bg-amber-100"
           }`}
         >
           <ListOrdered className="w-3.5 h-3.5" />
           Órdenes de pago ({ordenesPago.length})
         </button>
-
-        <button
-          type="button"
-          onClick={() => setTab("cobros")}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl text-xs font-semibold transition cursor-pointer ${
-            tab === "cobros"
-              ? "neuro-btn-active text-white"
-              : "neuro-btn text-slate-700"
-          }`}
-        >
-          <Wallet className="w-3.5 h-3.5" />
-          Cobros ({cobros.length})
-        </button>
       </div>
 
       {loading ? (
         <p className="text-sm text-slate-500 py-6">Cargando finanzas...</p>
+      ) : tab === "resumen" ? (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-slate-50 to-indigo-50/70 rounded-2xl border border-indigo-200/80 px-4 py-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { id: "mensual", label: "Mensual" },
+                { id: "semanal", label: "Semanal" },
+                { id: "dia", label: "Por día" },
+              ].map((op) => (
+                <button
+                  key={op.id}
+                  type="button"
+                  onClick={() => setFrecuenciaResumen(op.id)}
+                  className={`px-3 py-1 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    frecuenciaResumen === op.id
+                      ? "bg-indigo-700 text-white border-indigo-800"
+                      : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  {op.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {frecuenciaResumen === "mensual" && (
+                <input
+                  type="month"
+                  value={mesResumen}
+                  onChange={(e) => setMesResumen(e.target.value)}
+                  className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 font-bold text-slate-800"
+                />
+              )}
+
+              {frecuenciaResumen === "semanal" && (
+                <>
+                  <span className="text-slate-600 font-semibold">
+                    {formatearFecha(datosResumen.semana.desde)} al{" "}
+                    {formatearFecha(datosResumen.semana.hasta)}
+                  </span>
+                  <input
+                    type="date"
+                    value={fechaRefSemana}
+                    onChange={(e) =>
+                      setFechaRefSemana(e.target.value || hoyISO())
+                    }
+                    className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 font-bold text-slate-800"
+                  />
+                </>
+              )}
+
+              {frecuenciaResumen === "dia" && (
+                <input
+                  type="date"
+                  value={fechaDiaResumen}
+                  onChange={(e) =>
+                    setFechaDiaResumen(e.target.value || hoyISO())
+                  }
+                  className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 font-bold text-slate-800"
+                />
+              )}
+
+              <span
+                className={`px-3 py-1.5 rounded-xl font-mono font-extrabold border shrink-0 ${
+                  datosResumen.diferencia > 0
+                    ? "bg-emerald-100 text-emerald-900 border-emerald-300"
+                    : datosResumen.diferencia < 0
+                      ? "bg-rose-100 text-rose-900 border-rose-300"
+                      : "bg-white text-slate-700 border-slate-200"
+                }`}
+              >
+                Saldo: {formatearSaldoConSigno(datosResumen.diferencia)}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="bg-emerald-50/45 rounded-3xl border border-emerald-200 shadow-xs p-5 space-y-3">
+              <div className="flex items-center justify-between border-b border-emerald-200/80 pb-2.5">
+                <div>
+                  <h2 className="text-sm font-extrabold text-emerald-950 uppercase tracking-wider">
+                    Entradas · Viajes ({datosResumen.entradas.length})
+                  </h2>
+                  {datosResumen.totalEntradasPendientes > 0 && (
+                    <p className="text-[11px] font-semibold text-amber-800">
+                      Pendiente de cobro (no suma al saldo):{" "}
+                      {formatearMoneda(datosResumen.totalEntradasPendientes)}
+                    </p>
+                  )}
+                </div>
+                <span className="text-sm font-black font-mono text-emerald-900 bg-emerald-100 px-3 py-1 rounded-xl">
+                  {formatearMoneda(datosResumen.totalEntradasPagadas)}
+                </span>
+              </div>
+              {datosResumen.entradas.length === 0 ? (
+                <p className="text-xs text-slate-500 py-4 text-center">
+                  Sin viajes en este período.
+                </p>
+              ) : (
+                <div className="overflow-x-auto rounded-2xl bg-white border border-emerald-100">
+                  <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                    <thead>
+                      <tr className="border-b border-emerald-100 bg-emerald-50/70 text-[11px] uppercase text-emerald-900/70">
+                        <th className="py-2 px-3">Fecha</th>
+                        <th className="py-2 px-3">Viaje / Cliente</th>
+                        <th className="py-2 px-3 text-right">Monto</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {datosResumen.entradas.map((item) => (
+                        <tr
+                          key={item.id}
+                          className={
+                            item.pagado
+                              ? "hover:bg-emerald-50/50"
+                              : "bg-amber-100/70 text-amber-950 hover:bg-amber-100"
+                          }
+                        >
+                          <td className="py-2 px-3 font-semibold whitespace-nowrap">
+                            {formatearFecha(item.fecha)}
+                          </td>
+                          <td className="py-2 px-3">
+                            <span>{item.detalle}</span>
+                            {!item.pagado && (
+                              <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-200/90 text-amber-950">
+                                Pendiente de cobro
+                              </span>
+                            )}
+                          </td>
+                          <td
+                            className={`py-2 px-3 text-right font-mono font-bold whitespace-nowrap ${
+                              item.pagado
+                                ? "text-emerald-700"
+                                : "text-amber-900"
+                            }`}
+                          >
+                            {formatearMoneda(item.monto)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="bg-rose-50/45 rounded-3xl border border-rose-200 shadow-xs p-5 space-y-3">
+              <div className="flex items-center justify-between border-b border-rose-200/80 pb-2.5">
+                <h2 className="text-sm font-extrabold text-rose-950 uppercase tracking-wider">
+                  Salidas ({datosResumen.salidas.length})
+                </h2>
+                <span className="text-sm font-black font-mono text-rose-900 bg-rose-100 px-3 py-1 rounded-xl">
+                  {formatearMoneda(datosResumen.totalSalidas)}
+                </span>
+              </div>
+              {datosResumen.salidas.length === 0 ? (
+                <p className="text-xs text-slate-500 py-4 text-center">
+                  Sin salidas en este período.
+                </p>
+              ) : (
+                <div className="overflow-x-auto rounded-2xl bg-white border border-rose-100">
+                  <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                    <thead>
+                      <tr className="border-b border-rose-100 bg-rose-50/70 text-[11px] uppercase text-rose-900/70">
+                        <th className="py-2 px-3">Fecha</th>
+                        <th className="py-2 px-3">Concepto</th>
+                        <th className="py-2 px-3 text-right">Monto</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {datosResumen.salidas.map((item) => (
+                        <tr key={item.id} className="hover:bg-rose-50/40">
+                          <td className="py-2 px-3 font-semibold text-slate-700 whitespace-nowrap">
+                            {formatearFecha(item.fecha)}
+                          </td>
+                          <td className="py-2 px-3 text-slate-800">
+                            <span className="inline-block text-[10px] font-bold uppercase bg-rose-100 text-rose-800 px-1.5 py-0.5 rounded-md mr-1.5">
+                              {item.rubro}
+                            </span>
+                            {item.detalle}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-bold text-rose-700 whitespace-nowrap">
+                            {formatearMoneda(item.monto)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       ) : tab === "clientes" ? (
         <div className="space-y-3">
           {cuentasClientes.map((cuenta) => {
             const {
               cliente,
-              fechaCierre,
               viajesPend,
               cargasPend,
               totalViajes,
@@ -696,7 +1232,7 @@ export default function FinanzasPage() {
             return (
               <div
                 key={cliente.id}
-                className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden"
+                className="bg-gradient-to-r from-white via-sky-50/30 to-white rounded-3xl border border-sky-200/90 shadow-xs overflow-hidden"
               >
                 <div className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2.5 min-w-0">
@@ -704,17 +1240,17 @@ export default function FinanzasPage() {
                       {cliente.nombre}
                     </span>
 
-                    <span className="text-xs font-semibold text-slate-600 bg-slate-100 px-2.5 py-0.5 rounded-full">
+                    <span className="text-xs font-semibold text-sky-900 bg-sky-100 px-2.5 py-0.5 rounded-full">
                       {viajesPend.length} viajes · {cargasPend.length} cargas
                     </span>
 
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-xs font-bold font-mono border ${
                         esPositivo
-                          ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                          ? "bg-emerald-100 text-emerald-900 border-emerald-300"
                           : esNegativo
-                            ? "bg-rose-50 text-rose-800 border-rose-200"
-                            : "bg-slate-50 text-slate-600 border-slate-200"
+                            ? "bg-rose-100 text-rose-900 border-rose-300"
+                            : "bg-slate-100 text-slate-700 border-slate-200"
                       }`}
                     >
                       Saldo: {formatearSaldoConSigno(saldoNeto)}
@@ -722,18 +1258,6 @@ export default function FinanzasPage() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="date"
-                      value={fechaCierre}
-                      onChange={(e) =>
-                        setFechasCierreCliente((prev) => ({
-                          ...prev,
-                          [cliente.id]: e.target.value || hoyISO(),
-                        }))
-                      }
-                      className="px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700"
-                    />
-
                     <button
                       type="button"
                       disabled={saldandoClienteId === cliente.id}
@@ -767,8 +1291,8 @@ export default function FinanzasPage() {
                 </div>
 
                 {abierta && (
-                  <div className="px-5 pb-4 pt-3 border-t border-slate-100 bg-slate-50/40 grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                    <div className="rounded-2xl border border-sky-200/80 bg-white p-3 space-y-2">
+                  <div className="px-5 pb-4 pt-3 border-t border-sky-100 bg-sky-50/40 grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    <div className="rounded-2xl border border-sky-200 bg-white p-3 space-y-2">
                       <div className="flex items-center justify-between border-b border-sky-100 pb-1.5">
                         <span className="text-xs font-bold text-sky-900 flex items-center gap-1.5">
                           <Truck className="w-3.5 h-3.5 text-sky-700" />
@@ -791,7 +1315,7 @@ export default function FinanzasPage() {
                             >
                               <span className="font-semibold text-slate-800">
                                 {formatearFecha(v.fecha_inicio_viaje)} ·{" "}
-                                {v.camion_patente || `Camión #${v.camion_id}`}
+                                {etiquetaCamion(v)}
                               </span>
                               <span className="font-bold text-emerald-800">
                                 {formatearMoneda(montoDeViaje(v))}
@@ -802,7 +1326,7 @@ export default function FinanzasPage() {
                       )}
                     </div>
 
-                    <div className="rounded-2xl border border-amber-200/80 bg-white p-3 space-y-2">
+                    <div className="rounded-2xl border border-amber-200 bg-white p-3 space-y-2">
                       <div className="flex items-center justify-between border-b border-amber-100 pb-1.5">
                         <span className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
                           <Fuel className="w-3.5 h-3.5 text-amber-700" />
@@ -824,8 +1348,7 @@ export default function FinanzasPage() {
                               className="py-1.5 flex items-center justify-between gap-2 text-xs"
                             >
                               <span className="font-semibold text-slate-800 truncate">
-                                {formatearFecha(c.fecha)} ·{" "}
-                                {c.camion_patente || `Camión #${c.camion_id}`}
+                                {formatearFecha(c.fecha)} · {etiquetaCamion(c)}
                               </span>
                               <span className="font-bold text-rose-800 shrink-0">
                                 {formatearMoneda(c.importe)}
@@ -841,187 +1364,35 @@ export default function FinanzasPage() {
             );
           })}
         </div>
-      ) : tab === "resumen" ? (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 px-4 py-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {[
-                { id: "mensual", label: "Mensual" },
-                { id: "semanal", label: "Semanal" },
-                { id: "dia", label: "Por día" },
-              ].map((op) => (
-                <button
-                  key={op.id}
-                  type="button"
-                  onClick={() => setFrecuenciaResumen(op.id)}
-                  className={`px-3 py-1 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                    frecuenciaResumen === op.id
-                      ? "bg-slate-800 text-white border-slate-900"
-                      : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
-                  }`}
-                >
-                  {op.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              {frecuenciaResumen === "mensual" && (
-                <input
-                  type="month"
-                  value={mesResumen}
-                  onChange={(e) => setMesResumen(e.target.value)}
-                  className="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 font-bold text-slate-800"
-                />
-              )}
-
-              {frecuenciaResumen === "semanal" && (
-                <>
-                  <span className="text-slate-500 font-semibold">
-                    {formatearFecha(datosResumen.semana.desde)} al{" "}
-                    {formatearFecha(datosResumen.semana.hasta)}
-                  </span>
-                  <input
-                    type="date"
-                    value={fechaRefSemana}
-                    onChange={(e) =>
-                      setFechaRefSemana(e.target.value || hoyISO())
-                    }
-                    className="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 font-bold text-slate-800"
-                  />
-                </>
-              )}
-
-              {frecuenciaResumen === "dia" && (
-                <input
-                  type="date"
-                  value={fechaDiaResumen}
-                  onChange={(e) =>
-                    setFechaDiaResumen(e.target.value || hoyISO())
-                  }
-                  className="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 font-bold text-slate-800"
-                />
-              )}
-
-              <span
-                className={`px-3 py-1.5 rounded-xl font-mono font-extrabold border ${
-                  datosResumen.diferencia > 0
-                    ? "bg-emerald-50 text-emerald-800 border-emerald-200"
-                    : datosResumen.diferencia < 0
-                      ? "bg-rose-50 text-rose-800 border-rose-200"
-                      : "bg-slate-50 text-slate-700 border-slate-200"
-                }`}
-              >
-                Saldo: {formatearSaldoConSigno(datosResumen.diferencia)}
-              </span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="bg-white rounded-3xl border border-emerald-200 shadow-xs p-5 space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-                <h2 className="text-sm font-extrabold text-emerald-900 uppercase tracking-wider">
-                  Entradas ({datosResumen.entradas.length})
-                </h2>
-                <span className="text-sm font-black font-mono text-emerald-800">
-                  {formatearMoneda(datosResumen.totalEntradas)}
-                </span>
-              </div>
-              {datosResumen.entradas.length === 0 ? (
-                <p className="text-xs text-slate-400 py-4 text-center">
-                  Sin entradas en este período.
-                </p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-[11px] uppercase text-slate-400">
-                        <th className="py-2 pr-3">Fecha</th>
-                        <th className="py-2 px-3">Detalle</th>
-                        <th className="py-2 pl-3 text-right">Monto</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {datosResumen.entradas.map((item) => (
-                        <tr key={item.id} className="hover:bg-slate-50">
-                          <td className="py-2 pr-3 font-semibold text-slate-700 whitespace-nowrap">
-                            {formatearFecha(item.fecha)}
-                          </td>
-                          <td className="py-2 px-3 text-slate-800">
-                            {item.detalle}
-                          </td>
-                          <td className="py-2 pl-3 text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
-                            {formatearMoneda(item.monto)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-
-            <div className="bg-white rounded-3xl border border-rose-200 shadow-xs p-5 space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-                <h2 className="text-sm font-extrabold text-rose-900 uppercase tracking-wider">
-                  Salidas ({datosResumen.salidas.length})
-                </h2>
-                <span className="text-sm font-black font-mono text-rose-800">
-                  {formatearMoneda(datosResumen.totalSalidas)}
-                </span>
-              </div>
-              {datosResumen.salidas.length === 0 ? (
-                <p className="text-xs text-slate-400 py-4 text-center">
-                  Sin salidas en este período.
-                </p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-[11px] uppercase text-slate-400">
-                        <th className="py-2 pr-3">Fecha</th>
-                        <th className="py-2 px-3">Detalle</th>
-                        <th className="py-2 pl-3 text-right">Monto</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {datosResumen.salidas.map((item) => (
-                        <tr key={item.id} className="hover:bg-slate-50">
-                          <td className="py-2 pr-3 font-semibold text-slate-700 whitespace-nowrap">
-                            {formatearFecha(item.fecha)}
-                          </td>
-                          <td className="py-2 px-3 text-slate-800">
-                            {item.detalle}
-                          </td>
-                          <td className="py-2 pl-3 text-right font-mono font-bold text-rose-700 whitespace-nowrap">
-                            {formatearMoneda(item.monto)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      ) : tab === "ordenes_pago" ? (
-        <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-            <h2 className="text-base font-extrabold text-slate-800">
+      ) : (
+        <div className="bg-amber-50/40 rounded-3xl border border-amber-200 shadow-xs p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200/80 pb-3">
+            <h2 className="text-base font-extrabold text-amber-950">
               Órdenes de pago ({ordenesPago.length})
             </h2>
-            <button
-              type="button"
-              onClick={() => {
-                setFormPago(EMPTY_ORDEN_PAGO);
-                setModalPagoOpen(true);
-              }}
-              className="neuro-btn-add inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl text-xs font-bold text-white cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Nueva orden de pago
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMostrarObsPago(false);
+                  setFormPago({ ...EMPTY_ORDEN_PAGO, modo: "GASTO" });
+                  setModalPagoOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Nueva orden de pago
+              </button>
+              <button
+                type="button"
+                disabled={cantidadServicesPendientes === 0}
+                onClick={abrirModalPagoService}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl text-xs font-bold bg-white hover:bg-amber-100 text-amber-950 border border-amber-300 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                Pagar service / reparación ({cantidadServicesPendientes})
+              </button>
+            </div>
           </div>
 
           {ordenesPago.length === 0 ? (
@@ -1029,83 +1400,104 @@ export default function FinanzasPage() {
               No hay órdenes de pago registradas.
             </p>
           ) : (
-            <div className="divide-y divide-slate-100">
-              {ordenesPago.map((op) => (
-                <div
-                  key={op.id}
-                  className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm"
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="font-bold text-slate-900">
-                      {op.numero_orden || `OP #${op.id}`} ·{" "}
-                      {op.proveedor_nombre || `Proveedor #${op.proveedor_id}`}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      {formatearFecha(op.fecha)} · {op.metodo_pago}
-                      {op.numero_referencia ? ` #${op.numero_referencia}` : ""}
-                      {op.observaciones ? ` · ${op.observaciones}` : ""}
-                    </p>
-                  </div>
-                  <span className="font-extrabold font-mono text-rose-800 shrink-0">
-                    {formatearMoneda(op.importe_total)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-3">
-          <h2 className="text-sm font-extrabold text-slate-800">
-            Cobros registrados ({cobros.length})
-          </h2>
-          {cobros.length === 0 ? (
-            <p className="text-xs text-slate-400 py-4">
-              Sin cobros registrados.
-            </p>
-          ) : (
-            <div className="divide-y divide-slate-100">
-              {cobros.map((cb) => {
-                const cliNombre =
-                  mapaClientes.get(Number(cb.cliente_id))?.nombre ||
-                  `Cliente #${cb.cliente_id}`;
-                return (
-                  <div
-                    key={cb.id}
-                    className="py-2.5 flex items-center justify-between gap-2 text-xs sm:text-sm"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-bold text-slate-800">
-                        {cliNombre} · {cb.tipo_pago}
-                        {cb.numero_comprobante
-                          ? ` #${cb.numero_comprobante}`
-                          : ""}
-                      </p>
-                      <p className="text-xs text-slate-500 truncate">
-                        {formatearFecha(cb.fecha)}
-                        {cb.fecha_vencimiento
-                          ? ` · Vto: ${formatearFecha(cb.fecha_vencimiento)}`
-                          : ""}
-                        {cb.observaciones ? ` · ${cb.observaciones}` : ""}
-                      </p>
-                    </div>
-                    <span className="font-extrabold text-emerald-800 font-mono shrink-0">
-                      {formatearMoneda(cb.importe)}
-                    </span>
-                  </div>
-                );
-              })}
+            <div className="overflow-x-auto rounded-2xl bg-white border border-amber-100">
+              <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                <thead>
+                  <tr className="border-b border-amber-100 bg-amber-50/70 text-[11px] uppercase text-amber-900/80">
+                    <th className="py-2.5 px-3">Concepto / Proveedor</th>
+                    <th className="py-2.5 px-3">Fecha / Medio</th>
+                    <th className="py-2.5 px-3">Observaciones</th>
+                    <th className="py-2.5 px-3 text-right">Importe</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-amber-100">
+                  {ordenesPago.map((op) => {
+                    const editando = editObsOrdenId === op.id;
+                    const { rubro, detalle } = resumirSalidaOrden(
+                      op,
+                      mapaCamiones,
+                    );
+                    return (
+                      <tr key={op.id} className="hover:bg-amber-50/30">
+                        <td className="py-2.5 px-3 font-bold text-slate-900">
+                          <span className="inline-block text-[10px] font-bold uppercase bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded-md mr-1.5">
+                            {rubro}
+                          </span>
+                          {detalle}
+                        </td>
+                        <td className="py-2.5 px-3 text-xs text-slate-600 whitespace-nowrap">
+                          {formatearFecha(op.fecha)} · {op.metodo_pago}
+                        </td>
+                        <td className="py-2.5 px-3 text-xs text-slate-700 min-w-[220px]">
+                          {editando ? (
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={textoObsOrden}
+                                onChange={(e) =>
+                                  setTextoObsOrden(e.target.value)
+                                }
+                                className="w-full px-2.5 py-1 rounded-xl border border-amber-300 bg-white text-xs"
+                              />
+                              <button
+                                type="button"
+                                disabled={guardandoObsOrdenId === op.id}
+                                onClick={() =>
+                                  handleGuardarObservacionOrden(op)
+                                }
+                                className="px-2.5 py-1 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs cursor-pointer shrink-0"
+                              >
+                                {guardandoObsOrdenId === op.id ? "..." : "OK"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditObsOrdenId(null)}
+                                className="px-2.5 py-1 rounded-xl bg-slate-100 text-slate-600 text-xs cursor-pointer shrink-0"
+                              >
+                                X
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-700">
+                                {op.observaciones || (
+                                  <span className="italic text-slate-400">
+                                    Sin observaciones
+                                  </span>
+                                )}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditObsOrdenId(op.id);
+                                  setTextoObsOrden(op.observaciones || "");
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold cursor-pointer shrink-0"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                Obs.
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-extrabold font-mono text-rose-800 whitespace-nowrap">
+                          {formatearMoneda(op.importe_total)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
       )}
 
-      {/* Modal de confirmación para Saldar cuenta (reemplaza alerta del navegador) */}
       {confirmSaldarCuenta && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-md rounded-3xl border border-slate-200 shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-800">
+            <div className="px-5 py-4 bg-sky-50 border-b border-sky-100 flex items-center justify-between">
+              <h2 className="text-base font-bold text-sky-950">
                 Confirmar saldado de cuenta
               </h2>
               <button
@@ -1124,7 +1516,7 @@ export default function FinanzasPage() {
                 </strong>{" "}
                 al{" "}
                 <strong className="text-slate-900">
-                  {formatearFecha(confirmSaldarCuenta.fechaCierre)}
+                  {formatearFecha(hoyISO())}
                 </strong>{" "}
                 con {confirmSaldarCuenta.viajesPend.length} viajes y{" "}
                 {confirmSaldarCuenta.cargasPend.length} cargas de combustible.
@@ -1162,7 +1554,7 @@ export default function FinanzasPage() {
                 <button
                   type="button"
                   onClick={() => ejecutarSaldarCuenta(confirmSaldarCuenta)}
-                  className="neuro-btn-add px-4 py-2 rounded-2xl font-semibold text-white cursor-pointer"
+                  className="px-4 py-2 rounded-2xl font-semibold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer"
                 >
                   Confirmar saldar
                 </button>
@@ -1172,13 +1564,14 @@ export default function FinanzasPage() {
         </div>
       )}
 
-      {/* Modal Nueva Orden de Pago */}
       {modalPagoOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-800">
-                Nueva orden de pago
+            <div className="px-5 py-4 bg-amber-50 border-b border-amber-100 flex items-center justify-between">
+              <h2 className="text-base font-bold text-amber-950">
+                {formPago.modo === "SERVICE"
+                  ? "Pagar service / reparación"
+                  : "Nueva orden de pago"}
               </h2>
               <button
                 type="button"
@@ -1192,70 +1585,110 @@ export default function FinanzasPage() {
               onSubmit={handleRegistrarPago}
               className="p-5 space-y-3.5 text-sm"
             >
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Proveedor *
-                </label>
-                <select
-                  required
-                  value={formPago.proveedor_id}
-                  onChange={(e) =>
-                    setFormPago({
-                      ...formPago,
-                      proveedor_id: e.target.value,
-                      ids_seleccionados: [],
-                      importe_total: "",
-                    })
-                  }
-                  className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 bg-white"
-                >
-                  <option value="">Seleccionar proveedor...</option>
-                  {proveedores.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.nombre} ({p.rubro})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {formPago.modo === "SERVICE" ? (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Camión
+                      </label>
+                      <input
+                        type="text"
+                        disabled
+                        value={
+                          formPago.camion_id
+                            ? mapaCamiones.get(Number(formPago.camion_id)) ||
+                              `Camión #${formPago.camion_id}`
+                            : "-"
+                        }
+                        className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 bg-slate-100 text-slate-700 font-semibold"
+                      />
+                    </div>
 
-              {formPago.proveedor_id &&
-                pendientesProveedorSeleccionado.length > 0 && (
-                  <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
-                    <p className="text-xs font-bold text-slate-700">
-                      Pendientes del proveedor:
-                    </p>
-                    <div className="max-h-36 overflow-y-auto divide-y divide-slate-200/70">
-                      {pendientesProveedorSeleccionado.map((cg) => {
-                        const checked = formPago.ids_seleccionados.includes(
-                          Number(cg.id),
-                        );
-                        return (
-                          <label
-                            key={cg.id}
-                            className="py-1.5 flex items-center justify-between gap-2 text-xs cursor-pointer"
-                          >
-                            <span className="flex items-center gap-2 min-w-0">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() =>
-                                  handleTogglePendientePago(Number(cg.id))
-                                }
-                                className="rounded border-slate-300"
-                              />
-                              <span className="font-semibold text-slate-800 truncate">
-                                {formatearFecha(cg.fecha)} · {cg.concepto}
-                              </span>
-                            </span>
-                            <span className="font-mono font-bold text-slate-900 shrink-0">
-                              {formatearMoneda(cg.importe_total)}
-                            </span>
-                          </label>
-                        );
-                      })}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Proveedor
+                      </label>
+                      <input
+                        type="text"
+                        disabled
+                        value={nombreProveedorBloqueado}
+                        className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 bg-slate-100 text-slate-700 font-semibold"
+                      />
                     </div>
                   </div>
-                )}
+
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-3 space-y-2">
+                    <p className="text-xs font-bold text-amber-950">
+                      Trabajos pendientes de pago
+                    </p>
+                    {servicesPendientesPago.length === 0 ? (
+                      <p className="text-xs text-slate-500">
+                        No hay services pendientes.
+                      </p>
+                    ) : (
+                      <div className="max-h-44 overflow-y-auto divide-y divide-amber-200/60">
+                        {servicesPendientesPago.map((srv) => {
+                          const id = Number(srv.id);
+                          const checked = Object.prototype.hasOwnProperty.call(
+                            formPago.services_seleccionados,
+                            id,
+                          );
+                          return (
+                            <label
+                              key={id}
+                              className="py-2 flex items-center justify-between gap-2 text-xs cursor-pointer"
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => handleToggleServicePago(srv)}
+                                  className="rounded border-slate-300 shrink-0"
+                                />
+                                <span className="truncate text-slate-900 font-semibold">
+                                  {srv.detalle || "Sin detalle"}
+                                </span>
+                                <span className="text-slate-600 shrink-0">
+                                  · {etiquetaCamion(srv)} ·{" "}
+                                  {formatearFecha(srv.fecha)}
+                                </span>
+                              </span>
+                              <span className="font-mono font-bold text-amber-950 shrink-0">
+                                {formatearMoneda(srv.saldo_pendiente)}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Proveedor
+                  </label>
+                  <select
+                    value={formPago.proveedor_id}
+                    onChange={(e) =>
+                      setFormPago({
+                        ...formPago,
+                        proveedor_id: e.target.value,
+                      })
+                    }
+                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 bg-white"
+                  >
+                    <option value="">Sin proveedor</option>
+                    {proveedores.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.nombre} ({p.rubro})
+                      </option>
+                    ))}
+                    <option value="OTROS">Otros</option>
+                  </select>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1293,25 +1726,20 @@ export default function FinanzasPage() {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Importe abonado *
+                  Importe *
                 </label>
                 <input
                   type="number"
                   step="0.01"
                   required
                   value={formPago.importe_total}
-                  onChange={(e) =>
-                    setFormPago({
-                      ...formPago,
-                      importe_total: e.target.value,
-                    })
-                  }
+                  onChange={(e) => handleCambioImportePago(e.target.value)}
                   className="w-full px-3.5 py-2 rounded-2xl border border-slate-200"
                 />
               </div>
 
               {esChequeOrdenPago ? (
-                <div className="space-y-3 p-3 rounded-2xl bg-sky-50/50 border border-sky-200/80">
+                <div className="space-y-3 p-3 rounded-2xl bg-sky-50/70 border border-sky-200">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1380,6 +1808,32 @@ export default function FinanzasPage() {
                 </div>
               )}
 
+              <div>
+                {!mostrarObsPago ? (
+                  <button
+                    type="button"
+                    onClick={() => setMostrarObsPago(true)}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-amber-800 hover:text-amber-950 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Agregar observación
+                  </button>
+                ) : (
+                  <input
+                    type="text"
+                    placeholder="Observación breve..."
+                    value={formPago.observaciones}
+                    onChange={(e) =>
+                      setFormPago({
+                        ...formPago,
+                        observaciones: e.target.value,
+                      })
+                    }
+                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 bg-white text-xs"
+                  />
+                )}
+              </div>
+
               <div className="pt-2 flex justify-end gap-2">
                 <button
                   type="button"
@@ -1391,7 +1845,7 @@ export default function FinanzasPage() {
                 <button
                   type="submit"
                   disabled={guardandoPago}
-                  className="neuro-btn-add px-4 py-2 rounded-2xl font-semibold text-white cursor-pointer"
+                  className="px-4 py-2 rounded-2xl font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
                 >
                   {guardandoPago ? "Guardando..." : "Registrar pago"}
                 </button>
@@ -1401,13 +1855,12 @@ export default function FinanzasPage() {
         </div>
       )}
 
-      {/* Modal Registrar Cobro */}
       {modalCobroOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-800">
-                Registrar cobro
+            <div className="px-5 py-4 bg-emerald-50 border-b border-emerald-100 flex items-center justify-between">
+              <h2 className="text-base font-bold text-emerald-950">
+                Cobrar viaje
               </h2>
               <button
                 type="button"
@@ -1434,7 +1887,7 @@ export default function FinanzasPage() {
                   className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 bg-white"
                 >
                   <option value="">Seleccionar cliente...</option>
-                  {clientes.map((c) => (
+                  {clientesConViajesPendientes.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.nombre}
                     </option>
@@ -1442,30 +1895,30 @@ export default function FinanzasPage() {
                 </select>
               </div>
 
-              {formCobro.cliente_id &&
-                viajesPendientesClienteCobro.length > 0 && (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Viaje pendiente a cobrar
-                    </label>
-                    <select
-                      value={formCobro.viaje_id}
-                      onChange={(e) =>
-                        handleSeleccionarViajeCobro(e.target.value)
-                      }
-                      className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 bg-white"
-                    >
-                      <option value="">Seleccionar viaje...</option>
-                      {viajesPendientesClienteCobro.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          #{v.id} · {formatearFecha(v.fecha_inicio_viaje)} ·{" "}
-                          {v.camion_patente || `Camión #${v.camion_id}`} ·{" "}
-                          {formatearMoneda(montoDeViaje(v))}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Viaje *
+                </label>
+                <select
+                  required
+                  disabled={!formCobro.cliente_id}
+                  value={formCobro.viaje_id}
+                  onChange={(e) => handleSeleccionarViajeCobro(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 bg-white disabled:bg-slate-50"
+                >
+                  <option value="">
+                    {formCobro.cliente_id
+                      ? "Seleccionar viaje pendiente..."
+                      : "Primero elegí un cliente..."}
+                  </option>
+                  {viajesPendientesClienteCobro.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      #{v.id} · {formatearFecha(v.fecha_inicio_viaje)} ·{" "}
+                      {etiquetaCamion(v)} · {formatearMoneda(montoDeViaje(v))}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1518,7 +1971,7 @@ export default function FinanzasPage() {
               </div>
 
               {esChequeCobro && (
-                <div className="space-y-3 p-3 rounded-2xl bg-emerald-50/50 border border-emerald-200/80">
+                <div className="space-y-3 p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1579,8 +2032,8 @@ export default function FinanzasPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={guardandoCobro}
-                  className="neuro-btn-add px-4 py-2 rounded-2xl font-semibold text-white cursor-pointer"
+                  disabled={guardandoCobro || !formCobro.viaje_id}
+                  className="px-4 py-2 rounded-2xl font-semibold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40 cursor-pointer"
                 >
                   {guardandoCobro ? "Guardando..." : "Guardar cobro"}
                 </button>

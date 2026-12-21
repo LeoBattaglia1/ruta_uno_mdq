@@ -10,9 +10,11 @@ import {
   listarOrdenesPago,
   crearOrdenPago,
   registrarOrdenPagoCompleta,
+  actualizarObservacionOrdenPago,
   saldarCuentaCliente,
   listarSaldadosCliente,
 } from "../controllers/finanzas.controller.js";
+import { listarNovedadesChofer } from "../controllers/choferes.controller.js";
 
 const router = Router();
 
@@ -29,6 +31,9 @@ router.patch("/compras-gastos/:id/estado", actualizarEstadoCompraGasto);
 router.get("/ordenes-pago", listarOrdenesPago);
 router.post("/ordenes-pago", crearOrdenPago);
 router.post("/ordenes-pago/completa", registrarOrdenPagoCompleta);
+router.patch("/ordenes-pago/:id", actualizarObservacionOrdenPago);
+
+router.get("/novedades-chofer", listarNovedadesChofer);
 
 router.post("/clientes/:id/saldar", saldarCuentaCliente);
 router.get("/clientes/:id/saldados", listarSaldadosCliente);

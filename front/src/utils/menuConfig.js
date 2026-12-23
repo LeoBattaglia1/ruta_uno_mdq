@@ -7,6 +7,7 @@ import {
   Package,
   Wallet,
   Settings,
+  BarChart3,
 } from "lucide-react";
 
 export const MENU_ITEMS = [
@@ -27,6 +28,7 @@ export const MENU_ITEMS = [
     icon: Package,
   },
   { to: "/finanzas", label: "Finanzas", shortLabel: "Finanzas", icon: Wallet },
+  { to: "/datos", label: "Datos", shortLabel: "Datos", icon: BarChart3 },
   {
     to: "/configuracion",
     label: "Configuración",

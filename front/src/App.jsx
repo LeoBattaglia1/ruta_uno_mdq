@@ -10,7 +10,7 @@ import ClientesPage from "./pages/ClientesPage";
 import ProveedoresPage from "./pages/ProveedoresPage";
 import FinanzasPage from "./pages/FinanzasPage";
 import ConfiguracionPage from "./pages/ConfiguracionPage";
-// import DatosPage from "./pages/DatosPage";
+import DatosPage from "./pages/DatosPage";
 
 function leerUsuarioGuardado() {
   try {
@@ -68,7 +68,7 @@ export default function App() {
           <Route path="proveedores" element={<ProveedoresPage />} />
           <Route path="finanzas" element={<FinanzasPage />} />
           <Route path="configuracion" element={<ConfiguracionPage />} />
-          {/* <Route path="datos" element={<DatosPage />} /> */}
+          <Route path="datos" element={<DatosPage />} />
         </Route>
 
         <Route

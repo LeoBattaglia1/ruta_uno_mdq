@@ -6,6 +6,7 @@ import {
   crearUsuario,
   actualizarUsuario,
   eliminarUsuario,
+  listarAuditoria,
 } from "../controllers/auth.controller.js";
 import { verificarToken } from "../middlewares/auth.middleware.js";
 
@@ -18,5 +19,7 @@ router.get("/usuarios", verificarToken, listarUsuarios);
 router.post("/usuarios", verificarToken, crearUsuario);
 router.put("/usuarios/:id", verificarToken, actualizarUsuario);
 router.delete("/usuarios/:id", verificarToken, eliminarUsuario);
+
+router.get("/auditoria", verificarToken, listarAuditoria);
 
 export default router;

@@ -1,10 +1,31 @@
 import pool from "../config/db.js";
+import { registrarAuditoria } from "./auth.controller.js";
 
 const ESTADOS_COMPRA_VALIDOS = new Set([
   "PENDIENTE",
   "PAGADA_PARCIAL",
   "PAGADA",
 ]);
+
+async function obtenerNombreCliente(conn, clienteId) {
+  if (!clienteId) return null;
+  const [[row]] = await conn.query("SELECT nombre FROM clientes WHERE id = ?", [
+    clienteId,
+  ]);
+  return row?.nombre || null;
+}
+
+async function obtenerNombreProveedor(conn, proveedorId) {
+  if (!proveedorId) return null;
+  const [[row]] = await conn.query(
+    `SELECT COALESCE(c.nombre, p.nombre) AS nombre
+     FROM proveedores p
+     LEFT JOIN clientes c ON c.id = p.cliente_id
+     WHERE p.id = ?`,
+    [proveedorId],
+  );
+  return row?.nombre || null;
+}
 
 export const listarPrefacturas = async (_req, res) => {
   const [rows] = await pool.query(
@@ -43,6 +64,24 @@ export const crearPrefactura = async (req, res) => {
       observaciones || null,
     ],
   );
+
+  const clienteNombre = await obtenerNombreCliente(pool, cliente_id);
+
+  await registrarAuditoria(pool, {
+    usuarioId: req.user?.id,
+    tabla: "prefacturas",
+    registroId: result.insertId,
+    accion: "CREAR",
+    detalle: [
+      "Crear prefactura",
+      clienteNombre,
+      numero_factura_arca ? `Factura ${numero_factura_arca}` : null,
+      `$${importe_total || 0}`,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  });
+
   res.status(201).json({ id: result.insertId });
 };
 
@@ -69,10 +108,13 @@ export const crearCobro = async (req, res) => {
     } = req.body;
 
     if (!cliente_id || !fecha || !tipo_pago) {
+      conn.release();
       return res.status(400).json({
         error: "cliente_id, fecha y tipo_pago son obligatorios",
       });
     }
+
+    const importeNum = Number(importe || 0);
 
     await conn.beginTransaction();
 
@@ -87,7 +129,7 @@ export const crearCobro = async (req, res) => {
         tipo_pago,
         numero_comprobante || null,
         fecha_vencimiento || null,
-        Number(importe || 0),
+        importeNum,
         observaciones || null,
       ],
     );
@@ -97,6 +139,18 @@ export const crearCobro = async (req, res) => {
         Number(viaje_id),
       ]);
     }
+
+    const clienteNombre = await obtenerNombreCliente(conn, Number(cliente_id));
+
+    await registrarAuditoria(conn, {
+      usuarioId: req.user?.id,
+      tabla: "cobros_clientes",
+      registroId: result.insertId,
+      accion: "CREAR",
+      detalle: ["Cobro cliente", clienteNombre, tipo_pago, `$${importeNum}`]
+        .filter(Boolean)
+        .join(" · "),
+    });
 
     await conn.commit();
     res.status(201).json({
@@ -121,10 +175,18 @@ export const listarComprasGastos = async (_req, res) => {
       p.rubro AS proveedor_rubro,
       p.cliente_id AS proveedor_cliente_id,
       cm.patente AS camion_patente,
-      cm.marca_modelo AS camion_marca_modelo
+      cm.marca_modelo AS camion_marca_modelo,
+      COALESCE(pag.total_abonado, 0) AS monto_pagado,
+      GREATEST(0, cg.importe_total - COALESCE(pag.total_abonado, 0)) AS saldo_pendiente
     FROM compras_gastos cg
     LEFT JOIN proveedores p ON p.id = cg.proveedor_id
     LEFT JOIN camiones cm ON cm.id = cg.camion_id
+    LEFT JOIN (
+      SELECT compra_gasto_id, SUM(importe_abonado) AS total_abonado
+      FROM orden_pago_items
+      WHERE compra_gasto_id IS NOT NULL
+      GROUP BY compra_gasto_id
+    ) pag ON pag.compra_gasto_id = cg.id
     ORDER BY cg.fecha DESC, cg.id DESC
   `);
   res.json(rows);
@@ -183,6 +245,21 @@ export const crearCompraGasto = async (req, res) => {
     ],
   );
 
+  const proveedorNombre = await obtenerNombreProveedor(
+    pool,
+    proveedor_id ? Number(proveedor_id) : null,
+  );
+
+  await registrarAuditoria(pool, {
+    usuarioId: req.user?.id,
+    tabla: "compras_gastos",
+    registroId: result.insertId,
+    accion: "CREAR",
+    detalle: ["Cargar gasto", proveedorNombre, concepto.trim(), `$${total}`]
+      .filter(Boolean)
+      .join(" · "),
+  });
+
   const [[creado]] = await pool.query(
     `
     SELECT
@@ -212,6 +289,15 @@ export const actualizarEstadoCompraGasto = async (req, res) => {
     });
   }
 
+  const [[compra]] = await pool.query(
+    `SELECT cg.concepto, COALESCE(c.nombre, p.nombre) AS proveedor_nombre
+     FROM compras_gastos cg
+     LEFT JOIN proveedores p ON p.id = cg.proveedor_id
+     LEFT JOIN clientes c ON c.id = p.cliente_id
+     WHERE cg.id = ?`,
+    [id],
+  );
+
   const [result] = await pool.query(
     "UPDATE compras_gastos SET estado_pago = ? WHERE id = ?",
     [estadoNuevo, id],
@@ -219,6 +305,22 @@ export const actualizarEstadoCompraGasto = async (req, res) => {
   if (result.affectedRows === 0) {
     return res.status(404).json({ error: "Comprobante/gasto no encontrado" });
   }
+
+  await registrarAuditoria(pool, {
+    usuarioId: req.user?.id,
+    tabla: "compras_gastos",
+    registroId: Number(id),
+    accion: "EDITAR",
+    detalle: [
+      "Estado gasto",
+      compra?.proveedor_nombre,
+      compra?.concepto,
+      estadoNuevo,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  });
+
   res.json({ id: Number(id), estado_pago: estadoNuevo });
 };
 
@@ -309,6 +411,28 @@ export const crearOrdenPago = async (req, res) => {
       observaciones || null,
     ],
   );
+
+  const proveedorNombre = await obtenerNombreProveedor(
+    pool,
+    proveedor_id ? Number(proveedor_id) : null,
+  );
+
+  await registrarAuditoria(pool, {
+    usuarioId: req.user?.id,
+    tabla: "ordenes_pago",
+    registroId: result.insertId,
+    accion: "CREAR",
+    detalle: [
+      "Orden de pago",
+      proveedorNombre || "Gasto administrativo",
+      numero_orden || null,
+      metodo_pago,
+      `$${importe_total || 0}`,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  });
+
   res.status(201).json({ id: result.insertId });
 };
 
@@ -357,14 +481,17 @@ export const registrarOrdenPagoCompleta = async (req, res) => {
       items = [],
       crear_compra_administrativa = false,
       concepto_compra,
+      consumo_id,
     } = req.body;
 
     if (!fecha) {
+      conn.release();
       return res.status(400).json({ error: "fecha es obligatoria" });
     }
 
     const totalNum = Number(importe_total || 0);
     if (Number.isNaN(totalNum) || totalNum <= 0) {
+      conn.release();
       return res.status(400).json({
         error: "El importe_total debe ser mayor a 0",
       });
@@ -382,7 +509,83 @@ export const registrarOrdenPagoCompleta = async (req, res) => {
         ? null
         : Number(proveedor_id) || null;
 
+    const listaItems = Array.isArray(items) ? items : [];
+    const itemsValidos = listaItems.filter(
+      (it) =>
+        (Number(it.compra_gasto_id) > 0 || Number(it.service_id) > 0) &&
+        Number(it.importe_abonado || 0) > 0,
+    );
+
     await conn.beginTransaction();
+
+    for (const item of itemsValidos) {
+      const compraId = item.compra_gasto_id
+        ? Number(item.compra_gasto_id)
+        : null;
+      const serviceId = item.service_id ? Number(item.service_id) : null;
+      const abonado = Number(Number(item.importe_abonado).toFixed(2));
+
+      if (serviceId) {
+        const [[srv]] = await conn.query(
+          "SELECT id, costo FROM services WHERE id = ? FOR UPDATE",
+          [serviceId],
+        );
+        if (!srv) {
+          await conn.rollback();
+          return res
+            .status(404)
+            .json({ error: `Service #${serviceId} no encontrado` });
+        }
+        const [[pagosSrv]] = await conn.query(
+          `SELECT COALESCE(SUM(importe_abonado), 0) AS total_pagado
+           FROM orden_pago_items
+           WHERE service_id = ?`,
+          [serviceId],
+        );
+        const saldoSrv = Number(
+          (
+            Number(srv.costo || 0) - Number(pagosSrv?.total_pagado || 0)
+          ).toFixed(2),
+        );
+        if (abonado > saldoSrv + 0.01) {
+          await conn.rollback();
+          return res.status(400).json({
+            error: `El pago ($${abonado}) supera el saldo pendiente del service ($${Math.max(0, saldoSrv).toFixed(2)})`,
+          });
+        }
+      }
+
+      if (compraId) {
+        const [[compra]] = await conn.query(
+          "SELECT id, importe_total FROM compras_gastos WHERE id = ? FOR UPDATE",
+          [compraId],
+        );
+        if (!compra) {
+          await conn.rollback();
+          return res
+            .status(404)
+            .json({ error: `Compra/gasto #${compraId} no encontrado` });
+        }
+        const [[pagosCompra]] = await conn.query(
+          `SELECT COALESCE(SUM(importe_abonado), 0) AS total_pagado
+           FROM orden_pago_items
+           WHERE compra_gasto_id = ?`,
+          [compraId],
+        );
+        const saldoCompra = Number(
+          (
+            Number(compra.importe_total || 0) -
+            Number(pagosCompra?.total_pagado || 0)
+          ).toFixed(2),
+        );
+        if (abonado > saldoCompra + 0.01) {
+          await conn.rollback();
+          return res.status(400).json({
+            error: `El pago ($${abonado}) supera el saldo pendiente del comprobante ($${Math.max(0, saldoCompra).toFixed(2)})`,
+          });
+        }
+      }
+    }
 
     const [resOp] = await conn.query(
       `INSERT INTO ordenes_pago
@@ -399,13 +602,6 @@ export const registrarOrdenPagoCompleta = async (req, res) => {
       ],
     );
     const ordenPagoId = resOp.insertId;
-
-    const listaItems = Array.isArray(items) ? items : [];
-    const itemsValidos = listaItems.filter(
-      (it) =>
-        (Number(it.compra_gasto_id) > 0 || Number(it.service_id) > 0) &&
-        Number(it.importe_abonado || 0) > 0,
-    );
 
     if (itemsValidos.length > 0) {
       for (const item of itemsValidos) {
@@ -436,7 +632,11 @@ export const registrarOrdenPagoCompleta = async (req, res) => {
             const totalPagado = Number(pagosPrev?.total_pagado || 0);
             const totalCompra = Number(compra.importe_total || 0);
             const nuevoEstado =
-              totalPagado + 0.01 >= totalCompra ? "PAGADA" : "PAGADA_PARCIAL";
+              totalPagado + 0.01 >= totalCompra
+                ? "PAGADA"
+                : totalPagado > 0.01
+                  ? "PAGADA_PARCIAL"
+                  : "PENDIENTE";
 
             await conn.query(
               "UPDATE compras_gastos SET estado_pago = ? WHERE id = ?",
@@ -476,6 +676,35 @@ export const registrarOrdenPagoCompleta = async (req, res) => {
       );
     }
 
+    if (consumo_id) {
+      await conn.query(
+        "UPDATE consumos_combustible SET pagado = 1 WHERE id = ?",
+        [Number(consumo_id)],
+      );
+    }
+
+    const proveedorNombre =
+      (await obtenerNombreProveedor(conn, provIdNum)) || "Gasto administrativo";
+
+    await registrarAuditoria(conn, {
+      usuarioId: req.user?.id,
+      tabla: "ordenes_pago",
+      registroId: ordenPagoId,
+      accion: "CREAR",
+      detalle: [
+        "Pagar cuenta proveedor",
+        proveedorNombre,
+        nroOrdenFinal,
+        metodo_pago,
+        `$${Number(totalNum.toFixed(2))}`,
+        itemsValidos.length > 0
+          ? `${itemsValidos.length} comprobante(s)`
+          : concepto_compra?.trim() || null,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    });
+
     await conn.commit();
 
     res.status(201).json({
@@ -513,6 +742,7 @@ export const saldarCuentaCliente = async (req, res) => {
       fecha_cierre || periodo_hasta || new Date().toISOString().slice(0, 10);
 
     if (!clienteId || !fechaCierreFinal) {
+      conn.release();
       return res.status(400).json({
         error: "cliente_id y fecha_cierre son obligatorios",
       });
@@ -523,6 +753,7 @@ export const saldarCuentaCliente = async (req, res) => {
       [clienteId],
     );
     if (!cliente) {
+      conn.release();
       return res.status(404).json({ error: "Cliente no encontrado" });
     }
 
@@ -572,7 +803,7 @@ export const saldarCuentaCliente = async (req, res) => {
         LEFT JOIN estaciones_cliente ec ON ec.id = cc.estacion_cliente_id
         LEFT JOIN proveedores p ON p.id = cc.proveedor_id
         WHERE (cc.cliente_id = ? OR ec.cliente_id = ? OR p.cliente_id = ?)
-          AND COALESCE(cc.compensado, 0) = 0
+          AND COALESCE(cc.pagado, 0) = 0
           AND cc.id IN (${ph})
         `,
         [clienteId, clienteId, clienteId, ...ids],
@@ -586,7 +817,7 @@ export const saldarCuentaCliente = async (req, res) => {
         LEFT JOIN estaciones_cliente ec ON ec.id = cc.estacion_cliente_id
         LEFT JOIN proveedores p ON p.id = cc.proveedor_id
         WHERE (cc.cliente_id = ? OR ec.cliente_id = ? OR p.cliente_id = ?)
-          AND COALESCE(cc.compensado, 0) = 0
+          AND COALESCE(cc.pagado, 0) = 0
           AND cc.fecha <= ?
         `,
         [clienteId, clienteId, clienteId, fechaCierreFinal],
@@ -652,7 +883,7 @@ export const saldarCuentaCliente = async (req, res) => {
       const idsCons = consumosPendientes.map((c) => Number(c.id));
       const ph = idsCons.map(() => "?").join(",");
       await conn.query(
-        `UPDATE consumos_combustible SET compensado = 1, prefactura_id = ? WHERE id IN (${ph})`,
+        `UPDATE consumos_combustible SET pagado = 1, prefactura_id = ? WHERE id IN (${ph})`,
         [prefacturaId, ...idsCons],
       );
     }
@@ -682,6 +913,26 @@ export const saldarCuentaCliente = async (req, res) => {
       cobroId = resCobro.insertId;
     }
 
+    await registrarAuditoria(conn, {
+      usuarioId: req.user?.id,
+      tabla: "saldado_clientes",
+      registroId: prefacturaId,
+      accion: "CREAR",
+      detalle: [
+        "Saldar cuenta",
+        cliente.nombre,
+        `${viajesPendientes.length} viaje(s)`,
+        consumosPendientes.length > 0
+          ? `${consumosPendientes.length} carga(s) gasoil`
+          : null,
+        `Viajes $${totalViajes}`,
+        totalCargas > 0 ? `Cargas $${totalCargas}` : null,
+        `Neto $${saldoNeto}`,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    });
+
     await conn.commit();
 
     res.status(201).json({
@@ -690,7 +941,7 @@ export const saldarCuentaCliente = async (req, res) => {
       cobro_id: cobroId,
       fecha_cierre: fechaCierreFinal,
       viajes_saldados: viajesPendientes.length,
-      consumos_compensados: consumosPendientes.length,
+      consumos_pagados: consumosPendientes.length,
       total_viajes: totalViajes,
       total_cargas: totalCargas,
       saldo_neto: saldoNeto,
@@ -825,6 +1076,15 @@ export const actualizarObservacionOrdenPago = async (req, res) => {
     const { id } = req.params;
     const observaciones = req.body?.observaciones?.trim() || null;
 
+    const [[op]] = await pool.query(
+      `SELECT op.numero_orden, COALESCE(c.nombre, p.nombre) AS proveedor_nombre
+       FROM ordenes_pago op
+       LEFT JOIN proveedores p ON p.id = op.proveedor_id
+       LEFT JOIN clientes c ON c.id = p.cliente_id
+       WHERE op.id = ?`,
+      [id],
+    );
+
     const [result] = await pool.query(
       "UPDATE ordenes_pago SET observaciones = ? WHERE id = ?",
       [observaciones, id],
@@ -833,6 +1093,20 @@ export const actualizarObservacionOrdenPago = async (req, res) => {
     if (result.affectedRows === 0) {
       return res.status(404).json({ error: "Orden de pago no encontrada" });
     }
+
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "ordenes_pago",
+      registroId: Number(id),
+      accion: "EDITAR",
+      detalle: [
+        "Observación orden de pago",
+        op?.proveedor_nombre,
+        op?.numero_orden,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    });
 
     res.json({ id: Number(id), observaciones });
   } catch (err) {

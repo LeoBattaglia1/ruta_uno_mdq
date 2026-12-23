@@ -1,4 +1,5 @@
 import pool from "../config/db.js";
+import { registrarAuditoria } from "./auth.controller.js";
 
 const TIPOS_COBRO_VALIDOS = new Set(["KILOMETRO", "LITRO", "METRO_CUBICO"]);
 const RUBROS_PROVEEDOR_VALIDOS = new Set([
@@ -33,6 +34,14 @@ export const crearUbicacion = async (req, res) => {
       eventualFlag,
     ],
   );
+
+  await registrarAuditoria(pool, {
+    usuarioId: req.user?.id,
+    tabla: "ubicaciones",
+    registroId: result.insertId,
+    accion: "CREAR",
+    detalle: ["Crear ubicación", nombre, localidad].filter(Boolean).join(" · "),
+  });
 
   const [[creada]] = await pool.query(
     "SELECT * FROM ubicaciones WHERE id = ?",
@@ -74,6 +83,25 @@ export const crearEstacionCliente = async (req, res) => {
     "INSERT INTO estaciones_cliente (cliente_id, ubicacion_id, nombre_estacion, cuit_estacion) VALUES (?, ?, ?, ?)",
     [cliente_id, ubicacion_id, nombre_estacion || null, cuit_estacion || null],
   );
+
+  const [[cli]] = await pool.query("SELECT nombre FROM clientes WHERE id = ?", [
+    cliente_id,
+  ]);
+
+  await registrarAuditoria(pool, {
+    usuarioId: req.user?.id,
+    tabla: "estaciones_cliente",
+    registroId: result.insertId,
+    accion: "CREAR",
+    detalle: [
+      "Crear estación",
+      nombre_estacion?.trim() || "Sin nombre",
+      cli?.nombre || null,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  });
+
   res.status(201).json({ id: result.insertId });
 };
 
@@ -129,6 +157,16 @@ export const crearProveedor = async (req, res) => {
     ],
   );
 
+  await registrarAuditoria(pool, {
+    usuarioId: req.user?.id,
+    tabla: "proveedores",
+    registroId: result.insertId,
+    accion: "CREAR",
+    detalle: ["Crear proveedor", nombre?.trim(), rubroFinal]
+      .filter(Boolean)
+      .join(" · "),
+  });
+
   const [[creado]] = await pool.query(
     "SELECT * FROM proveedores WHERE id = ?",
     [result.insertId],
@@ -155,12 +193,14 @@ export const actualizarProveedor = async (req, res) => {
     ? String(rubro).toUpperCase()
     : existente.rubro;
 
+  const nombreFinal = nombre?.trim() || existente.nombre;
+
   await pool.query(
     `UPDATE proveedores
      SET nombre = ?, razon_social = ?, cuit = ?, rubro = ?, telefono = ?, mail = ?, direccion = ?
      WHERE id = ?`,
     [
-      nombre?.trim() || existente.nombre,
+      nombreFinal,
       razon_social !== undefined
         ? razon_social?.trim() || null
         : existente.razon_social,
@@ -173,6 +213,16 @@ export const actualizarProveedor = async (req, res) => {
     ],
   );
 
+  await registrarAuditoria(pool, {
+    usuarioId: req.user?.id,
+    tabla: "proveedores",
+    registroId: Number(id),
+    accion: "EDITAR",
+    detalle: ["Editar proveedor", nombreFinal, rubroFinal]
+      .filter(Boolean)
+      .join(" · "),
+  });
+
   const [[actualizado]] = await pool.query(
     "SELECT * FROM proveedores WHERE id = ?",
     [id],
@@ -184,6 +234,11 @@ export const cambiarEstadoProveedor = async (req, res) => {
   const { id } = req.params;
   const valorActivo = req.body?.activo ? 1 : 0;
 
+  const [[prov]] = await pool.query(
+    "SELECT nombre FROM proveedores WHERE id = ?",
+    [id],
+  );
+
   const [result] = await pool.query(
     "UPDATE proveedores SET activo = ? WHERE id = ?",
     [valorActivo, id],
@@ -191,6 +246,21 @@ export const cambiarEstadoProveedor = async (req, res) => {
   if (result.affectedRows === 0) {
     return res.status(404).json({ error: "Proveedor no encontrado" });
   }
+
+  await registrarAuditoria(pool, {
+    usuarioId: req.user?.id,
+    tabla: "proveedores",
+    registroId: Number(id),
+    accion: "EDITAR",
+    detalle: [
+      "Estado proveedor",
+      prov?.nombre || "Proveedor",
+      valorActivo ? "Activo" : "Inactivo",
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  });
+
   res.json({ id: Number(id), activo: valorActivo });
 };
 
@@ -216,6 +286,16 @@ export const actualizarUbicacion = async (req, res) => {
     return res.status(404).json({ error: "Ubicación no encontrada" });
   }
 
+  await registrarAuditoria(pool, {
+    usuarioId: req.user?.id,
+    tabla: "ubicaciones",
+    registroId: Number(id),
+    accion: "EDITAR",
+    detalle: ["Editar ubicación", nombre, localidad]
+      .filter(Boolean)
+      .join(" · "),
+  });
+
   const [[actualizada]] = await pool.query(
     "SELECT * FROM ubicaciones WHERE id = ?",
     [id],
@@ -228,6 +308,11 @@ export const cambiarEstadoUbicacion = async (req, res) => {
   const { activo } = req.body;
   const valorActivo = activo ? 1 : 0;
 
+  const [[ub]] = await pool.query(
+    "SELECT nombre FROM ubicaciones WHERE id = ?",
+    [id],
+  );
+
   const [result] = await pool.query(
     "UPDATE ubicaciones SET activo = ? WHERE id = ?",
     [valorActivo, id],
@@ -237,11 +322,29 @@ export const cambiarEstadoUbicacion = async (req, res) => {
     return res.status(404).json({ error: "Ubicación no encontrada" });
   }
 
+  await registrarAuditoria(pool, {
+    usuarioId: req.user?.id,
+    tabla: "ubicaciones",
+    registroId: Number(id),
+    accion: "EDITAR",
+    detalle: [
+      "Estado ubicación",
+      ub?.nombre || "Ubicación",
+      valorActivo ? "Activa" : "Inactiva",
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  });
+
   res.json({ id: Number(id), activo: valorActivo });
 };
 
 export const eliminarUbicacion = async (req, res) => {
   const { id } = req.params;
+  const [[ub]] = await pool.query(
+    "SELECT id, nombre, localidad FROM ubicaciones WHERE id = ?",
+    [id],
+  );
 
   await pool.query(
     "UPDATE estaciones_cliente SET ubicacion_id = NULL WHERE ubicacion_id = ?",
@@ -255,6 +358,16 @@ export const eliminarUbicacion = async (req, res) => {
     return res.status(404).json({ error: "Ubicación no encontrada" });
   }
 
+  await registrarAuditoria(pool, {
+    usuarioId: req.user?.id,
+    tabla: "ubicaciones",
+    registroId: Number(id),
+    accion: "ELIMINAR",
+    detalle: ["Eliminar ubicación", ub?.nombre || "Ubicación", ub?.localidad]
+      .filter(Boolean)
+      .join(" · "),
+  });
+
   res.json({ ok: true, id: Number(id) });
 };
 
@@ -262,6 +375,10 @@ export const cambiarEstadoCliente = async (req, res) => {
   const { id } = req.params;
   const { activo } = req.body;
   const valorActivo = activo ? 1 : 0;
+
+  const [[cli]] = await pool.query("SELECT nombre FROM clientes WHERE id = ?", [
+    id,
+  ]);
 
   const [result] = await pool.query(
     "UPDATE clientes SET activo = ? WHERE id = ?",
@@ -276,6 +393,20 @@ export const cambiarEstadoCliente = async (req, res) => {
     valorActivo,
     id,
   ]);
+
+  await registrarAuditoria(pool, {
+    usuarioId: req.user?.id,
+    tabla: "clientes",
+    registroId: Number(id),
+    accion: "EDITAR",
+    detalle: [
+      "Estado cliente",
+      cli?.nombre || "Cliente",
+      valorActivo ? "Activo" : "Inactivo",
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  });
 
   res.json({ id: Number(id), activo: valorActivo });
 };
@@ -316,6 +447,16 @@ export const crearCliente = async (req, res) => {
        VALUES (?, 'ESTACION_SERVICIO', ?, 1)`,
       [nombreFinal, clienteId],
     );
+
+    await registrarAuditoria(conn, {
+      usuarioId: req.user?.id,
+      tabla: "clientes",
+      registroId: clienteId,
+      accion: "CREAR",
+      detalle: ["Crear cliente", nombreFinal, cuit ? `CUIT ${cuit}` : null]
+        .filter(Boolean)
+        .join(" · "),
+    });
 
     await conn.commit();
 
@@ -380,6 +521,16 @@ export const actualizarCliente = async (req, res) => {
         [nombreFinal, id],
       );
     }
+
+    await registrarAuditoria(conn, {
+      usuarioId: req.user?.id,
+      tabla: "clientes",
+      registroId: Number(id),
+      accion: "EDITAR",
+      detalle: ["Editar cliente", nombreFinal, cuit ? `CUIT ${cuit}` : null]
+        .filter(Boolean)
+        .join(" · "),
+    });
 
     await conn.commit();
 

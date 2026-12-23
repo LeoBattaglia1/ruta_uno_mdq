@@ -6,7 +6,6 @@ import {
   Wallet,
   PlusCircle,
   ArrowRight,
-  BarChart3,
   ShieldCheck,
   Truck,
   Sparkles,
@@ -15,6 +14,7 @@ import {
   UserCheck,
   Wrench,
   MessageSquarePlus,
+  CheckCircle2,
 } from "lucide-react";
 import { apiRequest } from "../api/client";
 
@@ -46,6 +46,14 @@ function formatearFecha(fecha) {
   const d = parseFechaLocal(fecha);
   if (!d) return String(fecha).slice(0, 10);
   return d.toLocaleDateString("es-AR");
+}
+
+function formatearMoneda(valor) {
+  return Number(valor || 0).toLocaleString("es-AR", {
+    style: "currency",
+    currency: "ARS",
+    maximumFractionDigits: 0,
+  });
 }
 
 function evaluarVencimiento(fecha) {
@@ -138,6 +146,7 @@ function crearFormCombustibleInicial(camionId = "", choferId = "") {
     camion_id: camionId ? String(camionId) : "",
     chofer_id: choferId ? String(choferId) : "",
     cliente_id: "",
+    estacion_modo: "CATALOGO", // "CATALOGO" | "OTRA"
     estacion_cliente_id: "",
     ubicacion_id: "",
     proveedor_id: "",
@@ -153,7 +162,7 @@ function crearFormCombustibleInicial(camionId = "", choferId = "") {
 function crearFormChoferInicial(choferId = "") {
   return {
     chofer_id: choferId ? String(choferId) : "",
-    tipo: "ADELANTO", // 'ADELANTO' | 'VIATICO' | 'SUELDO'
+    tipo: "ADELANTO",
     fecha: hoyISO(),
     monto: "",
     dias: "",
@@ -165,7 +174,7 @@ function crearFormChoferInicial(choferId = "") {
 function crearFormMantenimientoInicial(camionId = "", tipo = "SERVICE") {
   return {
     camion_id: camionId ? String(camionId) : "",
-    tipo, // 'SERVICE' | 'REPARACION'
+    tipo,
     fecha: hoyISO(),
     proveedor_modo: "CATALOGO",
     proveedor_id: "",
@@ -184,6 +193,9 @@ export default function DashboardPage() {
   const [clientes, setClientes] = useState([]);
   const [estaciones, setEstaciones] = useState([]);
   const [proveedores, setProveedores] = useState([]);
+  const [services, setServices] = useState([]);
+  const [comprasGastos, setComprasGastos] = useState([]);
+  const [ordenesPago, setOrdenesPago] = useState([]);
   const [viajes, setViajes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -207,14 +219,14 @@ export default function DashboardPage() {
   const [guardandoMant, setGuardandoMant] = useState(false);
   const [errorMant, setErrorMant] = useState("");
 
-  // Modal Choferes (Adelanto / Viático / Sueldo)
+  // Modal Choferes
   const [modalChoferOpen, setModalChoferOpen] = useState(false);
   const [formChofer, setFormChofer] = useState(() => crearFormChoferInicial());
   const [mostrarObsChofer, setMostrarObsChofer] = useState(false);
   const [guardandoChofer, setGuardandoChofer] = useState(false);
   const [errorChofer, setErrorChofer] = useState("");
 
-  // Modal Pago / Renovación exclusiva de alerta (VTV / SEGURO / HABILITACION)
+  // Modal Pago / Renovación exclusiva de alerta
   const [modalAlertaOpen, setModalAlertaOpen] = useState(false);
   const [alertaTipo, setAlertaTipo] = useState("VTV");
   const [alertaCandidatos, setAlertaCandidatos] = useState([]);
@@ -235,19 +247,26 @@ export default function DashboardPage() {
     setLoading(true);
     setError("");
     try {
-      const [cms, chs, clis, ests, provs, vjs] = await Promise.all([
-        apiRequest("/flota/camiones").catch(() => []),
-        apiRequest("/flota/choferes").catch(() => []),
-        apiRequest("/catalogos/clientes").catch(() => []),
-        apiRequest("/catalogos/estaciones-cliente").catch(() => []),
-        apiRequest("/catalogos/proveedores").catch(() => []),
-        apiRequest("/viajes").catch(() => []),
-      ]);
+      const [cms, chs, clis, ests, provs, srvs, compras, ordenes, vjs] =
+        await Promise.all([
+          apiRequest("/flota/camiones").catch(() => []),
+          apiRequest("/flota/choferes").catch(() => []),
+          apiRequest("/catalogos/clientes").catch(() => []),
+          apiRequest("/catalogos/estaciones-cliente").catch(() => []),
+          apiRequest("/catalogos/proveedores").catch(() => []),
+          apiRequest("/flota/services").catch(() => []),
+          apiRequest("/finanzas/compras-gastos").catch(() => []),
+          apiRequest("/finanzas/ordenes-pago").catch(() => []),
+          apiRequest("/viajes").catch(() => []),
+        ]);
       setCamiones(Array.isArray(cms) ? cms : []);
       setChoferes(Array.isArray(chs) ? chs : []);
       setClientes(Array.isArray(clis) ? clis : []);
       setEstaciones(Array.isArray(ests) ? ests : []);
       setProveedores(Array.isArray(provs) ? provs : []);
+      setServices(Array.isArray(srvs) ? srvs : []);
+      setComprasGastos(Array.isArray(compras) ? compras : []);
+      setOrdenesPago(Array.isArray(ordenes) ? ordenes : []);
       setViajes(Array.isArray(vjs) ? vjs : []);
     } catch (err) {
       setError(err.message || "No se pudieron cargar los datos del panel");
@@ -302,10 +321,74 @@ export default function DashboardPage() {
       proveedores.filter(
         (p) =>
           Number(p.activo ?? 1) === 1 &&
+          p.cliente_id == null &&
           String(p.rubro || "").toUpperCase() !== "ESTACION_SERVICIO",
       ),
     [proveedores],
   );
+
+  // Alerta de pagos pendientes con proveedores (servicios, mantenimientos y compras/gastos)
+  const alertaProveedores = useMemo(() => {
+    const porService = new Map();
+    const porCompra = new Map();
+
+    for (const op of ordenesPago) {
+      const items = Array.isArray(op.items) ? op.items : [];
+      for (const it of items) {
+        const abonado = Number(it.importe_abonado || 0);
+        if (it.service_id != null) {
+          const k = Number(it.service_id);
+          porService.set(k, (porService.get(k) || 0) + abonado);
+        }
+        if (it.compra_gasto_id != null) {
+          const k = Number(it.compra_gasto_id);
+          porCompra.set(k, (porCompra.get(k) || 0) + abonado);
+        }
+      }
+    }
+
+    const pendientesPorProv = new Map();
+
+    for (const s of services) {
+      if (s.proveedor_id == null) continue;
+      const costo = Number(s.costo || 0);
+      const pagado =
+        porService.get(Number(s.id)) ?? Number(s.monto_pagado || 0);
+      const pend = Math.max(0, costo - pagado);
+      if (pend > 0.01) {
+        const id = Number(s.proveedor_id);
+        pendientesPorProv.set(id, (pendientesPorProv.get(id) || 0) + pend);
+      }
+    }
+
+    for (const cg of comprasGastos) {
+      if (cg.proveedor_id == null) continue;
+      const total = Number(cg.importe_total || 0);
+      const pagado = porCompra.get(Number(cg.id)) || 0;
+      if (
+        pagado <= 0.01 &&
+        String(cg.estado_pago || "").toUpperCase() === "PAGADA"
+      ) {
+        continue;
+      }
+      const pend = Math.max(0, total - pagado);
+      if (pend > 0.01) {
+        const id = Number(cg.proveedor_id);
+        pendientesPorProv.set(id, (pendientesPorProv.get(id) || 0) + pend);
+      }
+    }
+
+    let totalPendiente = 0;
+    for (const monto of pendientesPorProv.values()) {
+      totalPendiente += monto;
+    }
+
+    return {
+      cantidadProveedores: pendientesPorProv.size,
+      totalPendiente: Number(totalPendiente.toFixed(2)),
+      hayPendientes: totalPendiente > 0.01,
+    };
+  }, [services, comprasGastos, ordenesPago]);
 
   const alertasFlota = useMemo(() => {
     const buildGrupo = (campo) => {
@@ -404,7 +487,6 @@ export default function DashboardPage() {
       });
   }, [viajes]);
 
-  // Handlers Modal Combustible
   const abrirModalCombustible = () => {
     const primerCamion = camionesActivos[0] || null;
     const camionIdDefecto = primerCamion ? String(primerCamion.id) : "";
@@ -436,6 +518,7 @@ export default function DashboardPage() {
       setFormCombustible((prev) => ({
         ...prev,
         cliente_id: "",
+        estacion_modo: "CATALOGO",
         estacion_cliente_id: "",
         ubicacion_id: "",
         proveedor_id: "",
@@ -453,6 +536,7 @@ export default function DashboardPage() {
     setFormCombustible((prev) => ({
       ...prev,
       cliente_id: String(nuevoClienteId),
+      estacion_modo: "CATALOGO",
       estacion_cliente_id: unicaEstacion ? String(unicaEstacion.id) : "",
       ubicacion_id: unicaEstacion?.ubicacion_id
         ? String(unicaEstacion.ubicacion_id)
@@ -462,9 +546,22 @@ export default function DashboardPage() {
   };
 
   const handleSeleccionarEstacionCombustible = (nuevaEstacionId) => {
+    if (nuevaEstacionId === "__OTRA__") {
+      setFormCombustible((prev) => ({
+        ...prev,
+        estacion_modo: "OTRA",
+        estacion_cliente_id: "",
+        ubicacion_id: "",
+        cliente_id: "",
+        proveedor_id: "",
+      }));
+      return;
+    }
+
     if (!nuevaEstacionId) {
       setFormCombustible((prev) => ({
         ...prev,
+        estacion_modo: "CATALOGO",
         estacion_cliente_id: "",
         ubicacion_id: "",
       }));
@@ -483,6 +580,7 @@ export default function DashboardPage() {
 
     setFormCombustible((prev) => ({
       ...prev,
+      estacion_modo: "CATALOGO",
       estacion_cliente_id: String(nuevaEstacionId),
       ubicacion_id: estacionObj?.ubicacion_id
         ? String(estacionObj.ubicacion_id)
@@ -495,10 +593,34 @@ export default function DashboardPage() {
   const handleCrearConsumoModal = async (e) => {
     e.preventDefault();
     setErrorCombustible("");
+
     if (!formCombustible.camion_id) {
       setErrorCombustible("Seleccioná un camión");
       return;
     }
+
+    const esOtraEstacion = formCombustible.estacion_modo === "OTRA";
+    if (!esOtraEstacion && !formCombustible.estacion_cliente_id) {
+      setErrorCombustible("Seleccioná una estación de servicio o elegí 'Otra'");
+      return;
+    }
+
+    const importeNum = Number(formCombustible.importe);
+    if (
+      formCombustible.importe === "" ||
+      Number.isNaN(importeNum) ||
+      importeNum <= 0
+    ) {
+      setErrorCombustible("Ingresá un importe válido mayor a 0");
+      return;
+    }
+
+    const obsUsuario = mostrarObsCombustible
+      ? formCombustible.observaciones.trim()
+      : "";
+    const obsFinal = esOtraEstacion
+      ? ["Estación: Otra", obsUsuario].filter(Boolean).join(" · ")
+      : obsUsuario || null;
 
     setGuardandoCombustible(true);
     try {
@@ -509,36 +631,40 @@ export default function DashboardPage() {
           chofer_id: formCombustible.chofer_id
             ? Number(formCombustible.chofer_id)
             : null,
-          cliente_id: formCombustible.cliente_id
-            ? Number(formCombustible.cliente_id)
-            : null,
-          estacion_cliente_id: formCombustible.estacion_cliente_id
-            ? Number(formCombustible.estacion_cliente_id)
-            : null,
-          ubicacion_id: formCombustible.ubicacion_id
-            ? Number(formCombustible.ubicacion_id)
-            : null,
-          proveedor_id: formCombustible.proveedor_id
-            ? Number(formCombustible.proveedor_id)
-            : null,
+          cliente_id:
+            !esOtraEstacion && formCombustible.cliente_id
+              ? Number(formCombustible.cliente_id)
+              : null,
+          estacion_cliente_id:
+            !esOtraEstacion && formCombustible.estacion_cliente_id
+              ? Number(formCombustible.estacion_cliente_id)
+              : null,
+          ubicacion_id:
+            !esOtraEstacion && formCombustible.ubicacion_id
+              ? Number(formCombustible.ubicacion_id)
+              : null,
+          proveedor_id:
+            !esOtraEstacion && formCombustible.proveedor_id
+              ? Number(formCombustible.proveedor_id)
+              : null,
           fecha: formCombustible.fecha || hoyISO(),
           numero_remito: formCombustible.numero_remito.trim() || null,
           litros: Number(formCombustible.litros),
-          importe:
-            formCombustible.importe !== ""
-              ? Number(formCombustible.importe)
-              : 0,
+          importe: importeNum,
           kilometros: formCombustible.kilometros
             ? Number(formCombustible.kilometros)
             : null,
-          observaciones: mostrarObsCombustible
-            ? formCombustible.observaciones.trim() || null
-            : null,
+          observaciones: obsFinal,
+          es_otra_estacion: esOtraEstacion,
+          generar_pago_automatico: esOtraEstacion,
+          estado_pago: esOtraEstacion ? "PAGADA" : "PENDIENTE",
+          compensado: esOtraEstacion ? 1 : 0,
         }),
       });
 
       setModalCombustibleOpen(false);
-      setAvisoOk("Carga de combustible registrada correctamente.");
+
+      await cargarDatos();
     } catch (err) {
       setErrorCombustible(
         err.message || "No se pudo registrar la carga de combustible",
@@ -548,7 +674,6 @@ export default function DashboardPage() {
     }
   };
 
-  // Modal Service / Mantenimiento
   const abrirModalMantenimiento = () => {
     const primerCamion = camionesActivos[0] || null;
     setFormMant(
@@ -619,6 +744,7 @@ export default function DashboardPage() {
           ? "Service registrado correctamente."
           : "Mantenimiento / reparación registrado correctamente.",
       );
+      await cargarDatos();
     } catch (err) {
       setErrorMant(err.message || "No se pudo guardar el registro");
     } finally {
@@ -626,7 +752,6 @@ export default function DashboardPage() {
     }
   };
 
-  // Modal Choferes (Adelanto / Viático / Sueldo)
   const abrirModalChofer = () => {
     const primerChofer = choferesActivos[0] || null;
     setFormChofer(
@@ -680,7 +805,6 @@ export default function DashboardPage() {
     }
   };
 
-  // Modal Pago exclusivo de alerta (solo si hay unidades en amarillo o rojo)
   const abrirModalAlerta = (tipo, grupo) => {
     if (!grupo?.puedePagar || grupo.items.length === 0) return;
     const primero = grupo.items[0];
@@ -844,7 +968,6 @@ export default function DashboardPage() {
             </div>
 
             <div className="space-y-2.5">
-              {/* VTV Flota (botón solo si hay alertas) */}
               <button
                 type="button"
                 disabled={!alertasFlota.vtv.puedePagar}
@@ -882,7 +1005,6 @@ export default function DashboardPage() {
                 )}
               </button>
 
-              {/* Seguro Flota (botón solo si hay alertas) */}
               <button
                 type="button"
                 disabled={!alertasFlota.seguro.puedePagar}
@@ -920,7 +1042,6 @@ export default function DashboardPage() {
                 )}
               </button>
 
-              {/* Habilitación (botón solo si hay alertas) */}
               <button
                 type="button"
                 disabled={!alertasFlota.habilitacion.puedePagar}
@@ -960,13 +1081,13 @@ export default function DashboardPage() {
                 )}
               </button>
 
-              {/* Licencia Choferes (solo alerta informativa) */}
               <div className="p-3 rounded-2xl bg-white/95 border border-amber-200/80 shadow-2xs space-y-1">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <UserCheck className="w-4 h-4 text-amber-600 shrink-0" />
                     <span className="text-xs font-bold text-slate-800">
-                      Licencia Choferes ({alertasLicencias.items.length})
+                      Licencia de conducir de choferes (
+                      {alertasLicencias.items.length})
                     </span>
                   </div>
                   <PuntoAlerta
@@ -1019,15 +1140,12 @@ export default function DashboardPage() {
           </div>
         </Link>
 
-        {/* Bento 4: Choferes (sin caja ni dinero) */}
+        {/* Bento 4: Choferes */}
         <div className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-500 via-teal-600 to-cyan-700 text-white p-5 flex flex-col justify-between shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-lg hover:shadow-teal-500/25">
           <div className="flex items-center justify-between">
             <div className="w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center">
               <Wallet className="w-5 h-5 text-white" />
             </div>
-            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-white/20 text-white">
-              {choferesActivos.length} activos
-            </span>
           </div>
 
           <div className="mt-5 space-y-3">
@@ -1050,30 +1168,62 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* Bento 5: Acceso rápido a Datos */}
+        {/* Bento 5: Alerta de Proveedores */}
         <Link
-          to="/datos"
-          className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-indigo-500 via-indigo-600 to-violet-700 text-white p-5 flex flex-col justify-between shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-lg hover:shadow-indigo-500/25"
+          to="/proveedores"
+          className={`group relative overflow-hidden rounded-3xl text-white p-5 flex flex-col justify-between shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-lg ${
+            alertaProveedores.hayPendientes
+              ? "bg-gradient-to-br from-rose-600 via-red-600 to-amber-700 hover:shadow-rose-500/30"
+              : "bg-gradient-to-br from-emerald-600 via-teal-600 to-emerald-700 hover:shadow-emerald-500/25"
+          }`}
         >
           <div className="flex items-center justify-between">
             <div className="w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center group-hover:scale-110 transition-transform duration-300">
-              <BarChart3 className="w-5 h-5 text-white" />
+              {alertaProveedores.hayPendientes ? (
+                <AlertTriangle className="w-5 h-5 text-white animate-pulse" />
+              ) : (
+                <CheckCircle2 className="w-5 h-5 text-white" />
+              )}
             </div>
             <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-white/20 text-white">
-              Informes
+              Proveedores
             </span>
           </div>
 
-          <div className="mt-6">
-            <p className="text-xs font-bold uppercase tracking-wider text-indigo-100">
-              Datos y Contaduría
-            </p>
-            <div className="flex items-end justify-between mt-1">
-              <p className="text-xl font-extrabold tracking-tight">
-                Estadísticas
-              </p>
-              <ArrowRight className="w-5 h-5 text-white/90 group-hover:translate-x-1.5 transition-transform" />
-            </div>
+          <div className="mt-5">
+            {alertaProveedores.hayPendientes ? (
+              <>
+                <p className="text-xs font-bold uppercase tracking-wider text-rose-100">
+                  Pago pendiente
+                </p>
+                <div className="flex items-end justify-between mt-1 gap-2">
+                  <div>
+                    <p className="text-xl font-extrabold tracking-tight leading-tight">
+                      {formatearMoneda(alertaProveedores.totalPendiente)}
+                    </p>
+                    <p className="text-[11px] text-rose-100 font-semibold mt-0.5">
+                      {alertaProveedores.cantidadProveedores}{" "}
+                      {alertaProveedores.cantidadProveedores === 1
+                        ? "proveedor"
+                        : "proveedores"}
+                    </p>
+                  </div>
+                  <ArrowRight className="w-5 h-5 text-white/90 group-hover:translate-x-1.5 transition-transform shrink-0" />
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="text-xs font-bold uppercase tracking-wider text-emerald-100">
+                  Estado de cuenta
+                </p>
+                <div className="flex items-end justify-between mt-1 gap-2">
+                  <p className="text-xl font-extrabold tracking-tight">
+                    Proveedores al día
+                  </p>
+                  <ArrowRight className="w-5 h-5 text-white/90 group-hover:translate-x-1.5 transition-transform shrink-0" />
+                </div>
+              </>
+            )}
           </div>
         </Link>
 
@@ -1234,8 +1384,9 @@ export default function DashboardPage() {
                     <option value="">Seleccionar camión...</option>
                     {camionesActivos.map((cm) => (
                       <option key={cm.id} value={cm.id}>
-                        {cm.patente}{" "}
-                        {cm.marca_modelo ? `· ${cm.marca_modelo}` : ""}
+                        {cm.marca_modelo
+                          ? `${cm.marca_modelo} (${cm.patente})`
+                          : cm.patente}
                       </option>
                     ))}
                   </select>
@@ -1271,11 +1422,12 @@ export default function DashboardPage() {
                     Cliente / Proveedor
                   </label>
                   <select
+                    disabled={formCombustible.estacion_modo === "OTRA"}
                     value={formCombustible.cliente_id}
                     onChange={(e) =>
                       handleSeleccionarClienteCombustible(e.target.value)
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white disabled:bg-slate-100 disabled:text-slate-400"
                   >
                     <option value="">Seleccionar cliente / proveedor...</option>
                     {clientes.map((cl) => (
@@ -1288,20 +1440,21 @@ export default function DashboardPage() {
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Estación de servicio
+                    Estación de servicio *
                   </label>
                   <select
-                    value={formCombustible.estacion_cliente_id}
+                    required
+                    value={
+                      formCombustible.estacion_modo === "OTRA"
+                        ? "__OTRA__"
+                        : formCombustible.estacion_cliente_id
+                    }
                     onChange={(e) =>
                       handleSeleccionarEstacionCombustible(e.target.value)
                     }
                     className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white"
                   >
-                    <option value="">
-                      {estacionesDisponiblesCombustible.length === 0
-                        ? "Sin estaciones cargadas"
-                        : "Seleccionar estación..."}
-                    </option>
+                    <option value="">Seleccionar estación...</option>
                     {estacionesDisponiblesCombustible.map((est) => (
                       <option key={est.id} value={est.id}>
                         {est.nombre_estacion ||
@@ -1310,6 +1463,7 @@ export default function DashboardPage() {
                         {est.localidad ? ` (${est.localidad})` : ""}
                       </option>
                     ))}
+                    <option value="__OTRA__">Otra</option>
                   </select>
                 </div>
               </div>
@@ -1340,6 +1494,7 @@ export default function DashboardPage() {
                   <input
                     type="number"
                     step="0.01"
+                    min="0.01"
                     required
                     value={formCombustible.litros}
                     onChange={(e) =>
@@ -1354,12 +1509,13 @@ export default function DashboardPage() {
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Importe $
+                    Importe $ *
                   </label>
                   <input
                     type="number"
                     step="0.01"
-                    min="0"
+                    min="0.01"
+                    required
                     value={formCombustible.importe}
                     onChange={(e) =>
                       setFormCombustible({
@@ -1549,8 +1705,9 @@ export default function DashboardPage() {
                     <option value="">Seleccionar camión...</option>
                     {camionesActivos.map((cm) => (
                       <option key={cm.id} value={cm.id}>
-                        {cm.patente}{" "}
-                        {cm.marca_modelo ? `· ${cm.marca_modelo}` : ""}
+                        {cm.marca_modelo
+                          ? `${cm.marca_modelo} (${cm.patente})`
+                          : cm.patente}
                       </option>
                     ))}
                   </select>
@@ -1776,7 +1933,7 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Modal Choferes: Adelanto / Viático / Sueldo */}
+      {/* Modal Choferes */}
       {modalChoferOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-md rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
@@ -1994,7 +2151,7 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Modal Pago exclusivo de alerta (VTV / SEGURO / HABILITACION) */}
+      {/* Modal Pago exclusivo de alerta */}
       {modalAlertaOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">

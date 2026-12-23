@@ -1,4 +1,5 @@
 import pool from "../config/db.js";
+import { registrarAuditoria } from "./auth.controller.js";
 
 const ESTADOS_VALIDOS = new Set(["PROGRAMADO", "EN_PROCESO", "FINALIZADO"]);
 const TIPOS_COBRO_VALIDOS = new Set(["KILOMETRO", "LITRO", "METRO_CUBICO"]);
@@ -68,6 +69,22 @@ function calcularImporteViaje({
   const subRuta = (Number(kmRutaGeneral) || 0) * (Number(precioKmRuta) || 0);
   const subFria = (Number(kmZonaFria) || 0) * (Number(precioKmZonaFria) || 0);
   return Number((subRuta + subFria).toFixed(2));
+}
+
+async function obtenerResumenViaje(conn, viajeId) {
+  const [[row]] = await conn.query(
+    `SELECT
+       c.nombre AS cliente_nombre,
+       cm.patente AS camion_patente,
+       TRIM(CONCAT(COALESCE(ch.apellido, ''), ' ', COALESCE(ch.nombre, ''))) AS chofer_nombre
+     FROM viajes v
+     LEFT JOIN clientes c ON c.id = v.cliente_id
+     LEFT JOIN camiones cm ON cm.id = v.camion_id
+     LEFT JOIN choferes ch ON ch.id = v.chofer_id
+     WHERE v.id = ?`,
+    [viajeId],
+  );
+  return row || null;
 }
 
 async function adjuntarDetallesViajes(viajesRows) {
@@ -490,6 +507,26 @@ export const crearViaje = async (req, res) => {
     const viajeId = result.insertId;
     await guardarTramosYCargas(conn, viajeId, recorrido, cargas);
 
+    const meta = await obtenerResumenViaje(conn, viajeId);
+    const detalle = [
+      "Cargar viaje",
+      meta?.cliente_nombre || null,
+      meta?.camion_patente ? `Camión ${meta.camion_patente}` : null,
+      meta?.chofer_nombre ? `Chofer ${meta.chofer_nombre}` : null,
+      `${kmCalculados} km`,
+      `$${importeFinal}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    await registrarAuditoria(conn, {
+      usuarioId: req.user?.id,
+      tabla: "viajes",
+      registroId: viajeId,
+      accion: "CREAR",
+      detalle,
+    });
+
     await conn.commit();
 
     const [[creado]] = await conn.query("SELECT * FROM viajes WHERE id = ?", [
@@ -688,6 +725,26 @@ export const actualizarViaje = async (req, res) => {
       );
     }
 
+    const meta = await obtenerResumenViaje(conn, id);
+    const detalle = [
+      "Editar viaje",
+      meta?.cliente_nombre || null,
+      meta?.camion_patente ? `Camión ${meta.camion_patente}` : null,
+      meta?.chofer_nombre ? `Chofer ${meta.chofer_nombre}` : null,
+      estadoFinal,
+      `$${importeFinal}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    await registrarAuditoria(conn, {
+      usuarioId: req.user?.id,
+      tabla: "viajes",
+      registroId: Number(id),
+      accion: "EDITAR",
+      detalle,
+    });
+
     await conn.commit();
 
     const [[actualizado]] = await conn.query(
@@ -729,6 +786,24 @@ export const cambiarEstadoViaje = async (req, res) => {
       return res.status(404).json({ error: "Viaje no encontrado" });
     }
 
+    const meta = await obtenerResumenViaje(pool, id);
+    const detalle = [
+      "Estado de viaje",
+      meta?.cliente_nombre || null,
+      meta?.camion_patente ? `Camión ${meta.camion_patente}` : null,
+      estadoNuevo,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "viajes",
+      registroId: Number(id),
+      accion: "EDITAR",
+      detalle,
+    });
+
     const [[viaje]] = await pool.query("SELECT * FROM viajes WHERE id = ?", [
       id,
     ]);
@@ -744,6 +819,16 @@ export const eliminarViaje = async (req, res) => {
     const { id } = req.params;
     await conn.beginTransaction();
 
+    const meta = await obtenerResumenViaje(conn, id);
+    const [[viaje]] = await conn.query(
+      "SELECT id, numero_orden, fecha_inicio_viaje FROM viajes WHERE id = ?",
+      [id],
+    );
+    if (!viaje) {
+      await conn.rollback();
+      return res.status(404).json({ error: "Viaje no encontrado" });
+    }
+
     await conn.query("DELETE FROM prefactura_viajes WHERE viaje_id = ?", [id]);
     await conn.query("DELETE FROM viaje_cargas WHERE viaje_id = ?", [id]);
     await conn.query("DELETE FROM viaje_recorrido WHERE viaje_id = ?", [id]);
@@ -753,6 +838,24 @@ export const eliminarViaje = async (req, res) => {
       await conn.rollback();
       return res.status(404).json({ error: "Viaje no encontrado" });
     }
+
+    const detalle = [
+      "Eliminar viaje",
+      meta?.cliente_nombre || null,
+      meta?.camion_patente ? `Camión ${meta.camion_patente}` : null,
+      meta?.chofer_nombre ? `Chofer ${meta.chofer_nombre}` : null,
+      viaje.numero_orden ? `Orden ${viaje.numero_orden}` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    await registrarAuditoria(conn, {
+      usuarioId: req.user?.id,
+      tabla: "viajes",
+      registroId: Number(id),
+      accion: "ELIMINAR",
+      detalle,
+    });
 
     await conn.commit();
     res.json({ ok: true, id: Number(id) });
@@ -801,6 +904,28 @@ export const actualizarPuntoRecorrido = async (req, res) => {
       `,
       [obsFinal, remitoFinal, paradaId, viajeId],
     );
+
+    const [[ub]] = await pool.query(
+      "SELECT nombre FROM ubicaciones WHERE id = ?",
+      [parada.ubicacion_id],
+    );
+    const meta = await obtenerResumenViaje(pool, viajeId);
+    const detalle = [
+      "Actualizar parada",
+      ub?.nombre || null,
+      meta?.cliente_nombre || null,
+      remitoFinal ? `Remito ${remitoFinal}` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "viajes",
+      registroId: Number(viajeId),
+      accion: "EDITAR",
+      detalle,
+    });
 
     const [[actualizada]] = await pool.query(
       "SELECT * FROM viaje_recorrido WHERE id = ?",

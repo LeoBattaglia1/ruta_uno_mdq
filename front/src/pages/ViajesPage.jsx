@@ -15,6 +15,7 @@ import {
   Check,
   DollarSign,
   MessageSquarePlus,
+  Compass,
 } from "lucide-react";
 import { apiRequest } from "../api/client";
 import NuevaUbicacionModal from "../components/NuevaUbicacionModal";
@@ -1295,6 +1296,7 @@ export default function ViajesPage() {
   }, [viajes, filtroEstado]);
 
   const abrirNuevoViaje = () => {
+    setErrorForm("");
     setEditandoId(null);
     setForm({ ...EMPTY_FORM, estado: "PROGRAMADO", kilometros_totales: "0" });
     setSalidaVisitada(false);
@@ -1317,11 +1319,11 @@ export default function ViajesPage() {
     setKmZonaFriaManual(null);
     setPago(EMPTY_PAGO);
     setResumenPendiente(null);
-    setErrorForm("");
     setVistaFormulario(true);
   };
 
   const abrirEditarViaje = (viaje) => {
+    setErrorForm("");
     setEditandoId(viaje.id);
     setForm({
       fecha_inicio_viaje: viaje.fecha_inicio_viaje
@@ -1481,7 +1483,6 @@ export default function ViajesPage() {
           : "",
     });
     setResumenPendiente(null);
-    setErrorForm("");
     setVistaFormulario(true);
   };
 
@@ -2135,6 +2136,7 @@ export default function ViajesPage() {
 
         <form
           id="form-viaje-completo"
+          noValidate
           onSubmit={handlePrepararResumen}
           className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-6"
         >
@@ -3441,38 +3443,47 @@ export default function ViajesPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <h1 className="text-2xl sm:text-3xl font-bold text-slate-800">
-          Viajes
-        </h1>
+    <div className="p-4 sm:p-6 space-y-6">
+      {/* Encabezado renovado con identidad esmeralda / verde bosque */}
+      <section className="rounded-3xl border border-emerald-200/80 bg-gradient-to-r from-emerald-50 via-teal-50/70 to-emerald-50/60 p-5 sm:p-6 shadow-xs">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-600/15 text-emerald-950 text-xs font-semibold">
+              <Compass className="w-3.5 h-3.5" />
+              Operación y logística
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">
+              Viajes
+            </h1>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {["TODOS", ...ESTADOS_VIAJE].map((st) => (
+          <div className="flex flex-wrap items-center gap-2">
+            {["TODOS", ...ESTADOS_VIAJE].map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setFiltroEstado(st)}
+                className={`px-3.5 py-2 rounded-2xl text-xs sm:text-sm font-semibold transition cursor-pointer ${
+                  filtroEstado === st
+                    ? "bg-emerald-700 text-white shadow-sm hover:bg-emerald-800"
+                    : "neuro-btn text-slate-700 hover:text-emerald-950"
+                }`}
+              >
+                {st.replace("_", " ")}
+              </button>
+            ))}
+
             <button
-              key={st}
               type="button"
-              onClick={() => setFiltroEstado(st)}
-              className={`px-3 py-1.5 rounded-2xl text-xs font-semibold transition cursor-pointer ${
-                filtroEstado === st
-                  ? "neuro-btn-active text-white"
-                  : "neuro-btn text-slate-700"
-              }`}
+              onClick={abrirNuevoViaje}
+              className="neuro-btn-add inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-semibold text-white cursor-pointer"
             >
-              {st.replace("_", " ")}
+              <Plus className="w-4 h-4" />
+              Nuevo viaje
             </button>
-          ))}
-
-          <button
-            type="button"
-            onClick={abrirNuevoViaje}
-            className="neuro-btn-add inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-semibold text-white cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Nuevo viaje
-          </button>
+          </div>
         </div>
-      </div>
+      </section>
 
       {error && (
         <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-sm font-medium text-rose-700">

@@ -12,6 +12,10 @@ import {
   crearService,
   listarConsumos,
   crearConsumo,
+  actualizarService,
+  actualizarConsumo,
+  eliminarService,
+  eliminarConsumo,
 } from "../controllers/flota.controller.js";
 
 const router = Router();
@@ -33,5 +37,9 @@ router.post("/services", crearService);
 
 router.get("/consumos", listarConsumos);
 router.post("/consumos", crearConsumo);
+router.put("/services/:id", actualizarService);
+router.delete("/services/:id", eliminarService);
+router.put("/consumos/:id", actualizarConsumo);
+router.delete("/consumos/:id", eliminarConsumo);
 
 export default router;

@@ -9,6 +9,7 @@ import {
   Save,
   X,
   Pencil,
+  Trash2,
   ChevronDown,
   RotateCcw,
   ShieldAlert,
@@ -17,6 +18,8 @@ import {
   History,
   UserCheck,
   MessageSquarePlus,
+  Lock,
+  AlertTriangle,
 } from "lucide-react";
 import { apiRequest } from "../api/client";
 import Encabezado from "../components/Encabezado";
@@ -50,12 +53,14 @@ function crearFormCombustibleInicial(camionId = "", choferId = "") {
     camion_id: camionId ? String(camionId) : "",
     chofer_id: choferId ? String(choferId) : "",
     cliente_id: "",
+    estacion_modo: "CATALOGO", // "CATALOGO" | "OTRA"
     estacion_cliente_id: "",
     ubicacion_id: "",
     proveedor_id: "",
     fecha: hoyISO(),
     numero_remito: "",
     litros: "",
+    importe: "",
     kilometros: "",
     observaciones: "",
   };
@@ -70,6 +75,7 @@ function crearFormMantenimientoInicial(tipo = "SERVICE") {
     proveedor_nombre_libre: "",
     kilometros: "",
     proximo_service_km: "",
+    costo: "",
     detalle: "",
     observaciones: "",
   };
@@ -106,6 +112,16 @@ function formatearFecha(fecha) {
   const d = parseFechaLocal(fecha);
   if (!d) return String(fecha).slice(0, 10);
   return d.toLocaleDateString("es-AR");
+}
+
+function formatearMoneda(valor) {
+  const num = Number(valor);
+  if (valor == null || valor === "" || Number.isNaN(num)) return "-";
+  return num.toLocaleString("es-AR", {
+    style: "currency",
+    currency: "ARS",
+    maximumFractionDigits: 2,
+  });
 }
 
 function evaluarVencimientosCamion(camion) {
@@ -213,9 +229,13 @@ export default function FlotaPage() {
   const [viajes, setViajes] = useState([]);
   const [consumos, setConsumos] = useState([]);
   const [services, setServices] = useState([]);
+  const [ordenesPago, setOrdenesPago] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [avisoOk, setAvisoOk] = useState("");
+
+  // Modal lindo para alertas
+  const [alertaModal, setAlertaModal] = useState(null);
 
   const [camionSeleccionadoId, setCamionSeleccionadoId] = useState(null);
   const [mesFiltro, setMesFiltro] = useState(mesActualISO);
@@ -236,6 +256,7 @@ export default function FlotaPage() {
   const [errorRenovacion, setErrorRenovacion] = useState("");
 
   const [modalCombustibleOpen, setModalCombustibleOpen] = useState(false);
+  const [consumoEditando, setConsumoEditando] = useState(null);
   const [formCombustible, setFormCombustible] = useState(() =>
     crearFormCombustibleInicial(),
   );
@@ -249,6 +270,7 @@ export default function FlotaPage() {
 
   // 'historial' | 'form' | null
   const [vistaServices, setVistaServices] = useState(null);
+  const [serviceEditando, setServiceEditando] = useState(null);
   const [formService, setFormService] = useState(() =>
     crearFormMantenimientoInicial("SERVICE"),
   );
@@ -260,18 +282,20 @@ export default function FlotaPage() {
     setLoading(true);
     setError("");
     try {
-      const [cms, chs, clis, ests, provs, vjs, cons, srvs] = await Promise.all([
-        apiRequest("/flota/camiones?incluirInactivos=1").catch(() =>
-          apiRequest("/flota/camiones"),
-        ),
-        apiRequest("/flota/choferes").catch(() => []),
-        apiRequest("/catalogos/clientes").catch(() => []),
-        apiRequest("/catalogos/estaciones-cliente").catch(() => []),
-        apiRequest("/catalogos/proveedores").catch(() => []),
-        apiRequest("/viajes").catch(() => []),
-        apiRequest("/flota/consumos").catch(() => []),
-        apiRequest("/flota/services").catch(() => []),
-      ]);
+      const [cms, chs, clis, ests, provs, vjs, cons, srvs, ops] =
+        await Promise.all([
+          apiRequest("/flota/camiones?incluirInactivos=1").catch(() =>
+            apiRequest("/flota/camiones"),
+          ),
+          apiRequest("/flota/choferes").catch(() => []),
+          apiRequest("/catalogos/clientes").catch(() => []),
+          apiRequest("/catalogos/estaciones-cliente").catch(() => []),
+          apiRequest("/catalogos/proveedores").catch(() => []),
+          apiRequest("/viajes").catch(() => []),
+          apiRequest("/flota/consumos").catch(() => []),
+          apiRequest("/flota/services").catch(() => []),
+          apiRequest("/finanzas/ordenes-pago").catch(() => []),
+        ]);
       setCamiones(Array.isArray(cms) ? cms : []);
       setChoferes(Array.isArray(chs) ? chs : []);
       setClientes(Array.isArray(clis) ? clis : []);
@@ -280,6 +304,7 @@ export default function FlotaPage() {
       setViajes(Array.isArray(vjs) ? vjs : []);
       setConsumos(Array.isArray(cons) ? cons : []);
       setServices(Array.isArray(srvs) ? srvs : []);
+      setOrdenesPago(Array.isArray(ops) ? ops : []);
     } catch (err) {
       setError(err.message || "No se pudieron cargar los datos de flota");
     } finally {
@@ -304,6 +329,30 @@ export default function FlotaPage() {
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [inactivosOpen]);
+
+  const serviceIdsConOrdenPago = useMemo(() => {
+    const ids = new Set();
+    for (const op of ordenesPago) {
+      const items = Array.isArray(op.items) ? op.items : [];
+      for (const it of items) {
+        if (it.service_id != null && Number(it.importe_abonado || 0) > 0) {
+          ids.add(Number(it.service_id));
+        }
+      }
+    }
+    return ids;
+  }, [ordenesPago]);
+
+  const esServiceBloqueado = (srv) => {
+    const tieneOP = serviceIdsConOrdenPago.has(Number(srv.id));
+    const montoPagado = Number(srv.monto_pagado || 0);
+    const estadoPago = String(srv.estado_pago || "").toUpperCase();
+    return (
+      tieneOP ||
+      montoPagado > 0.01 ||
+      (estadoPago && estadoPago !== "PENDIENTE")
+    );
+  };
 
   const camionesActivos = useMemo(
     () => camiones.filter((c) => Number(c.activo ?? 1) === 1),
@@ -409,7 +458,7 @@ export default function FlotaPage() {
     [viajesCamionMes],
   );
 
-  const totalLitrosTrasladadosMes = useMemo(
+  const totalLitrosCargadosMes = useMemo(
     () =>
       Number(
         consumosCamionMes
@@ -423,15 +472,54 @@ export default function FlotaPage() {
     setCamionSeleccionadoId(camionId);
     setMostrarHistorialCombustible(false);
     setVistaServices(null);
+    setServiceEditando(null);
     setMostrarObservacionService(false);
   };
 
-  const abrirFormularioMantenimiento = (tipo) => {
-    if (vistaServices === "form" && formService.tipo === tipo) {
+  const abrirFormularioMantenimiento = (tipo, registro = null) => {
+    if (registro && esServiceBloqueado(registro)) {
+      setAlertaModal({
+        titulo: "Registro bloqueado",
+        mensaje:
+          "No se puede editar un service o reparación que ya tiene orden de pago o pago parcial/total registrado.",
+      });
+      return;
+    }
+
+    if (!registro && vistaServices === "form" && formService.tipo === tipo) {
       setVistaServices(null);
+      setServiceEditando(null);
       setMostrarObservacionService(false);
       return;
     }
+
+    if (registro) {
+      const tipoReg = String(registro.tipo || tipo || "SERVICE").toUpperCase();
+      setServiceEditando(registro);
+      setFormService({
+        fecha: registro.fecha ? String(registro.fecha).slice(0, 10) : hoyISO(),
+        tipo: tipoReg,
+        proveedor_modo: "CATALOGO",
+        proveedor_id: registro.proveedor_id
+          ? String(registro.proveedor_id)
+          : "",
+        proveedor_nombre_libre: "",
+        kilometros:
+          registro.kilometros != null ? String(registro.kilometros) : "",
+        proximo_service_km:
+          registro.proximo_service_km != null
+            ? String(registro.proximo_service_km)
+            : "",
+        costo: registro.costo != null ? String(registro.costo) : "",
+        detalle: registro.detalle || "",
+        observaciones: registro.observaciones || "",
+      });
+      setMostrarObservacionService(Boolean(registro.observaciones));
+      setVistaServices("form");
+      return;
+    }
+
+    setServiceEditando(null);
     setFormService(crearFormMantenimientoInicial(tipo));
     setMostrarObservacionService(false);
     setVistaServices("form");
@@ -538,13 +626,41 @@ export default function FlotaPage() {
     }
   };
 
-  const abrirModalCombustible = () => {
-    const primerCamion = camionesActivos[0] || null;
-    const camionIdDefecto = primerCamion ? String(primerCamion.id) : "";
-    const choferIdDefecto = primerCamion
-      ? choferHabitualPorCamion.get(Number(primerCamion.id)) || ""
+  const abrirModalCombustible = (consumo = null) => {
+    if (consumo) {
+      const esOtra = !consumo.estacion_cliente_id;
+      setConsumoEditando(consumo);
+      setFormCombustible({
+        camion_id: consumo.camion_id ? String(consumo.camion_id) : "",
+        chofer_id: consumo.chofer_id ? String(consumo.chofer_id) : "",
+        cliente_id: consumo.cliente_id ? String(consumo.cliente_id) : "",
+        estacion_modo: esOtra ? "OTRA" : "CATALOGO",
+        estacion_cliente_id: consumo.estacion_cliente_id
+          ? String(consumo.estacion_cliente_id)
+          : "",
+        ubicacion_id: consumo.ubicacion_id ? String(consumo.ubicacion_id) : "",
+        proveedor_id: consumo.proveedor_id ? String(consumo.proveedor_id) : "",
+        fecha: consumo.fecha ? String(consumo.fecha).slice(0, 10) : hoyISO(),
+        numero_remito: consumo.numero_remito || "",
+        litros: consumo.litros != null ? String(consumo.litros) : "",
+        importe: consumo.importe != null ? String(consumo.importe) : "",
+        kilometros:
+          consumo.kilometros != null ? String(consumo.kilometros) : "",
+        observaciones: consumo.observaciones || "",
+      });
+      setMostrarObservacionCombustible(Boolean(consumo.observaciones));
+      setErrorCombustible("");
+      setModalCombustibleOpen(true);
+      return;
+    }
+
+    const camionBase = camionActivo || camionesActivos[0] || null;
+    const camionIdDefecto = camionBase ? String(camionBase.id) : "";
+    const choferIdDefecto = camionBase
+      ? choferHabitualPorCamion.get(Number(camionBase.id)) || ""
       : "";
 
+    setConsumoEditando(null);
     setFormCombustible(
       crearFormCombustibleInicial(camionIdDefecto, choferIdDefecto),
     );
@@ -569,6 +685,7 @@ export default function FlotaPage() {
       setFormCombustible((prev) => ({
         ...prev,
         cliente_id: "",
+        estacion_modo: "CATALOGO",
         estacion_cliente_id: "",
         ubicacion_id: "",
         proveedor_id: "",
@@ -586,6 +703,7 @@ export default function FlotaPage() {
     setFormCombustible((prev) => ({
       ...prev,
       cliente_id: String(nuevoClienteId),
+      estacion_modo: "CATALOGO",
       estacion_cliente_id: unicaEstacion ? String(unicaEstacion.id) : "",
       ubicacion_id: unicaEstacion?.ubicacion_id
         ? String(unicaEstacion.ubicacion_id)
@@ -595,9 +713,22 @@ export default function FlotaPage() {
   };
 
   const handleSeleccionarEstacionCombustible = (nuevaEstacionId) => {
+    if (nuevaEstacionId === "__OTRA__") {
+      setFormCombustible((prev) => ({
+        ...prev,
+        estacion_modo: "OTRA",
+        estacion_cliente_id: "",
+        ubicacion_id: "",
+        cliente_id: "",
+        proveedor_id: "",
+      }));
+      return;
+    }
+
     if (!nuevaEstacionId) {
       setFormCombustible((prev) => ({
         ...prev,
+        estacion_modo: "CATALOGO",
         estacion_cliente_id: "",
         ubicacion_id: "",
       }));
@@ -616,6 +747,7 @@ export default function FlotaPage() {
 
     setFormCombustible((prev) => ({
       ...prev,
+      estacion_modo: "CATALOGO",
       estacion_cliente_id: String(nuevaEstacionId),
       ubicacion_id: estacionObj?.ubicacion_id
         ? String(estacionObj.ubicacion_id)
@@ -687,10 +819,36 @@ export default function FlotaPage() {
   const handleCrearConsumoModal = async (e) => {
     e.preventDefault();
     setErrorCombustible("");
+
     if (!formCombustible.camion_id) {
       setErrorCombustible("Seleccioná un camión");
       return;
     }
+
+    const esOtraEstacion = formCombustible.estacion_modo === "OTRA";
+    if (!esOtraEstacion && !formCombustible.estacion_cliente_id) {
+      setErrorCombustible("Seleccioná una estación de servicio o elegí 'Otra'");
+      return;
+    }
+
+    const importeNum = Number(formCombustible.importe);
+    if (
+      formCombustible.importe === "" ||
+      Number.isNaN(importeNum) ||
+      importeNum <= 0
+    ) {
+      setErrorCombustible("Ingresá un importe válido mayor a 0");
+      return;
+    }
+
+    const obsUsuario = mostrarObservacionCombustible
+      ? formCombustible.observaciones.trim()
+      : "";
+    const obsFinal = esOtraEstacion
+      ? obsUsuario.startsWith("Estación: Otra")
+        ? obsUsuario
+        : ["Estación: Otra", obsUsuario].filter(Boolean).join(" · ")
+      : obsUsuario || null;
 
     setGuardandoCombustible(true);
     try {
@@ -699,43 +857,93 @@ export default function FlotaPage() {
         chofer_id: formCombustible.chofer_id
           ? Number(formCombustible.chofer_id)
           : null,
-        cliente_id: formCombustible.cliente_id
-          ? Number(formCombustible.cliente_id)
-          : null,
-        estacion_cliente_id: formCombustible.estacion_cliente_id
-          ? Number(formCombustible.estacion_cliente_id)
-          : null,
-        ubicacion_id: formCombustible.ubicacion_id
-          ? Number(formCombustible.ubicacion_id)
-          : null,
-        proveedor_id: formCombustible.proveedor_id
-          ? Number(formCombustible.proveedor_id)
-          : null,
+        cliente_id:
+          !esOtraEstacion && formCombustible.cliente_id
+            ? Number(formCombustible.cliente_id)
+            : null,
+        estacion_cliente_id:
+          !esOtraEstacion && formCombustible.estacion_cliente_id
+            ? Number(formCombustible.estacion_cliente_id)
+            : null,
+        ubicacion_id:
+          !esOtraEstacion && formCombustible.ubicacion_id
+            ? Number(formCombustible.ubicacion_id)
+            : null,
+        proveedor_id:
+          !esOtraEstacion && formCombustible.proveedor_id
+            ? Number(formCombustible.proveedor_id)
+            : null,
         fecha: formCombustible.fecha || hoyISO(),
         numero_remito: formCombustible.numero_remito.trim() || null,
         litros: Number(formCombustible.litros),
+        importe: importeNum,
         kilometros: formCombustible.kilometros
           ? Number(formCombustible.kilometros)
           : null,
-        observaciones: mostrarObservacionCombustible
-          ? formCombustible.observaciones.trim() || null
-          : null,
+        observaciones: obsFinal,
+        es_otra_estacion: esOtraEstacion,
+        generar_pago_automatico: esOtraEstacion,
+        estado_pago: esOtraEstacion ? "PAGADA" : "PENDIENTE",
+        compensado: esOtraEstacion ? 1 : 0,
       };
-      const creada = await apiRequest("/flota/consumos", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-      setConsumos((prev) => [
-        creada?.id ? creada : { ...payload, id: Date.now() },
-        ...prev,
-      ]);
+
+      if (consumoEditando?.id) {
+        const actualizada = await apiRequest(
+          `/flota/consumos/${consumoEditando.id}`,
+          {
+            method: "PUT",
+            body: JSON.stringify(payload),
+          },
+        );
+        setConsumos((prev) =>
+          prev.map((c) =>
+            Number(c.id) === Number(consumoEditando.id)
+              ? actualizada?.id
+                ? actualizada
+                : { ...c, ...payload }
+              : c,
+          ),
+        );
+        setAvisoOk("Carga de combustible actualizada.");
+      } else {
+        const creada = await apiRequest("/flota/consumos", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        setConsumos((prev) => [
+          creada?.id ? creada : { ...payload, id: Date.now() },
+          ...prev,
+        ]);
+      }
+
+      setConsumoEditando(null);
       setModalCombustibleOpen(false);
     } catch (err) {
       setErrorCombustible(
-        err.message || "No se pudo registrar la carga de combustible",
+        err.message || "No se pudo guardar la carga de combustible",
       );
     } finally {
       setGuardandoCombustible(false);
+    }
+  };
+
+  const handleEliminarConsumo = async (consumo) => {
+    const ok = window.confirm(
+      `¿Eliminar la carga de ${Number(consumo.litros || 0)} L del ${formatearFecha(consumo.fecha)}?`,
+    );
+    if (!ok) return;
+
+    setError("");
+    try {
+      await apiRequest(`/flota/consumos/${consumo.id}`, {
+        method: "DELETE",
+      });
+      setConsumos((prev) =>
+        prev.filter((c) => Number(c.id) !== Number(consumo.id)),
+      );
+      setAvisoOk("Registro de combustible eliminado.");
+    } catch (err) {
+      setError(err.message || "No se pudo eliminar el consumo");
     }
   };
 
@@ -743,6 +951,35 @@ export default function FlotaPage() {
     e.preventDefault();
     if (!camionActivo) return;
     setError("");
+
+    if (serviceEditando && esServiceBloqueado(serviceEditando)) {
+      setAlertaModal({
+        titulo: "Registro bloqueado",
+        mensaje:
+          "No se puede editar un service o reparación que ya tiene orden de pago o pago parcial/total registrado.",
+      });
+      return;
+    }
+
+    const esService = formService.tipo === "SERVICE";
+    const kmNum =
+      esService && formService.kilometros !== ""
+        ? Number(formService.kilometros)
+        : null;
+    const proxKmNum =
+      esService && formService.proximo_service_km !== ""
+        ? Number(formService.proximo_service_km)
+        : null;
+
+    if (kmNum != null && proxKmNum != null && proxKmNum < kmNum) {
+      setAlertaModal({
+        titulo: "Kilometraje inválido",
+        mensaje:
+          "El próximo service (KM) no puede ser menor que los kilómetros del service actual.",
+      });
+      return;
+    }
+
     setGuardandoService(true);
     try {
       const esOtro = formService.proveedor_modo === "OTRO";
@@ -754,8 +991,6 @@ export default function FlotaPage() {
         ? formService.proveedor_nombre_libre.trim() || null
         : null;
 
-      const esService = formService.tipo === "SERVICE";
-
       const payload = {
         camion_id: Number(camionActivo.id),
         proveedor_id:
@@ -765,63 +1000,113 @@ export default function FlotaPage() {
         proveedor_nombre_libre: provLibre,
         fecha: formService.fecha || hoyISO(),
         tipo: formService.tipo,
-        kilometros:
-          esService && formService.kilometros
-            ? Number(formService.kilometros)
-            : null,
-        proximo_service_km:
-          esService && formService.proximo_service_km
-            ? Number(formService.proximo_service_km)
-            : null,
+        kilometros: kmNum,
+        proximo_service_km: proxKmNum,
+        costo: formService.costo !== "" ? Number(formService.costo) : 0,
         detalle: formService.detalle.trim(),
         observaciones: mostrarObservacionService
           ? formService.observaciones.trim() || null
           : null,
       };
 
-      const creado = await apiRequest("/flota/services", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
+      if (serviceEditando?.id) {
+        const actualizado = await apiRequest(
+          `/flota/services/${serviceEditando.id}`,
+          {
+            method: "PUT",
+            body: JSON.stringify(payload),
+          },
+        );
+        setServices((prev) =>
+          prev.map((s) =>
+            Number(s.id) === Number(serviceEditando.id)
+              ? actualizado?.id
+                ? actualizado
+                : {
+                    ...s,
+                    ...payload,
+                    proveedor_nombre:
+                      provObj?.nombre || provLibre || s.proveedor_nombre,
+                  }
+              : s,
+          ),
+        );
+        setAvisoOk("Registro actualizado.");
+      } else {
+        const creado = await apiRequest("/flota/services", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
 
-      if (creado?.proveedor_creado?.id) {
-        const provsActualizados = await apiRequest(
-          "/catalogos/proveedores",
-        ).catch(() => null);
-        if (Array.isArray(provsActualizados)) {
-          setProveedores(provsActualizados);
-        } else {
-          setProveedores((prev) =>
-            prev.some(
-              (p) => Number(p.id) === Number(creado.proveedor_creado.id),
-            )
-              ? prev
-              : [creado.proveedor_creado, ...prev],
+        if (creado?.proveedor_creado?.id) {
+          const provsActualizados = await apiRequest(
+            "/catalogos/proveedores",
+          ).catch(() => null);
+          if (Array.isArray(provsActualizados)) {
+            setProveedores(provsActualizados);
+          } else {
+            setProveedores((prev) =>
+              prev.some(
+                (p) => Number(p.id) === Number(creado.proveedor_creado.id),
+              )
+                ? prev
+                : [creado.proveedor_creado, ...prev],
+            );
+          }
+          setAvisoOk(
+            `Proveedor "${creado.proveedor_creado.nombre}" guardado en el catálogo.`,
           );
         }
-        setAvisoOk(
-          `Proveedor "${creado.proveedor_creado.nombre}" guardado en el catálogo.`,
-        );
+
+        setServices((prev) => [
+          {
+            ...payload,
+            id: creado?.id || Date.now(),
+            proveedor_id: creado?.proveedor_id ?? payload.proveedor_id,
+            proveedor_nombre:
+              creado?.proveedor_nombre || provObj?.nombre || provLibre || null,
+          },
+          ...prev,
+        ]);
       }
 
-      setServices((prev) => [
-        {
-          ...payload,
-          id: creado?.id || Date.now(),
-          proveedor_id: creado?.proveedor_id ?? payload.proveedor_id,
-          proveedor_nombre:
-            creado?.proveedor_nombre || provObj?.nombre || provLibre || null,
-        },
-        ...prev,
-      ]);
-
+      setServiceEditando(null);
       setFormService(crearFormMantenimientoInicial(formService.tipo));
       setMostrarObservacionService(false);
       setVistaServices("historial");
     } catch (err) {
-      setError(err.message || "No se pudo registrar el registro");
+      setError(err.message || "No se pudo guardar el registro");
     } finally {
       setGuardandoService(false);
+    }
+  };
+
+  const handleEliminarService = async (registro) => {
+    if (esServiceBloqueado(registro)) {
+      setAlertaModal({
+        titulo: "Registro bloqueado",
+        mensaje:
+          "No se puede eliminar un service o reparación que ya tiene orden de pago o pago parcial/total registrado.",
+      });
+      return;
+    }
+
+    const ok = window.confirm(
+      `¿Eliminar el registro ${registro.tipo} "${registro.detalle}"?`,
+    );
+    if (!ok) return;
+
+    setError("");
+    try {
+      await apiRequest(`/flota/services/${registro.id}`, {
+        method: "DELETE",
+      });
+      setServices((prev) =>
+        prev.filter((s) => Number(s.id) !== Number(registro.id)),
+      );
+      setAvisoOk("Registro eliminado.");
+    } catch (err) {
+      setError(err.message || "No se pudo eliminar el registro");
     }
   };
 
@@ -836,7 +1121,7 @@ export default function FlotaPage() {
         variante="flota"
         titulo={
           camionActivo
-            ? `${camionActivo.patente}${camionActivo.marca_modelo ? ` · ${camionActivo.marca_modelo}` : ""}`
+            ? `${camionActivo.marca_modelo || camionActivo.patente}${camionActivo.marca_modelo ? ` · ${camionActivo.patente}` : ""}`
             : "Flota"
         }
         izquierdaExtra={
@@ -908,13 +1193,11 @@ export default function FlotaPage() {
                           >
                             <div className="min-w-0">
                               <p className="text-xs font-bold text-slate-800 truncate">
+                                {cm.marca_modelo || cm.patente}
+                              </p>
+                              <p className="text-[11px] text-slate-500 truncate uppercase">
                                 {cm.patente}
                               </p>
-                              {cm.marca_modelo && (
-                                <p className="text-[11px] text-slate-500 truncate">
-                                  {cm.marca_modelo}
-                                </p>
-                              )}
                             </div>
 
                             <button
@@ -935,7 +1218,7 @@ export default function FlotaPage() {
 
               <button
                 type="button"
-                onClick={abrirModalCombustible}
+                onClick={() => abrirModalCombustible(null)}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-white shadow-sm transition cursor-pointer"
               >
                 <Fuel className="w-4 h-4" />
@@ -1071,14 +1354,14 @@ export default function FlotaPage() {
                         </button>
 
                         <Truck className="w-7 h-7 text-sky-400 mb-1" />
-                        <span className="text-2xl font-black tracking-widest uppercase">
-                          {cm.patente}
+                        <span className="text-xl sm:text-2xl font-black tracking-tight text-center leading-tight line-clamp-2">
+                          {cm.marca_modelo || cm.patente}
                         </span>
                       </div>
 
                       <div className="px-3.5 pt-3 pb-2 text-center border-b border-slate-100">
-                        <p className="text-xs font-bold uppercase tracking-wider text-sky-700 truncate">
-                          {cm.marca_modelo || "Unidad de flota"}
+                        <p className="text-xs font-extrabold uppercase tracking-widest text-sky-700 truncate">
+                          {cm.patente}
                         </p>
                         <p className="text-[11px] text-slate-500 mt-0.5">
                           {cm.anio ? `Año ${cm.anio}` : "Año sin cargar"}
@@ -1180,9 +1463,9 @@ export default function FlotaPage() {
 
               <span className="inline-flex items-center gap-1.5">
                 <Fuel className="w-4 h-4 text-emerald-600 shrink-0" />
-                Combustible trasladado:{" "}
+                Combustible cargado:{" "}
                 <strong className="font-mono text-slate-900">
-                  {totalLitrosTrasladadosMes.toLocaleString("es-AR")} L
+                  {totalLitrosCargadosMes.toLocaleString("es-AR")} L
                 </strong>{" "}
                 <span className="text-xs text-slate-500">
                   ({consumosCamionMes.length}{" "}
@@ -1204,7 +1487,6 @@ export default function FlotaPage() {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* Cuadro Naranja: Service y reparaciones */}
             <div className="rounded-3xl bg-gradient-to-br from-amber-500 to-orange-600 text-white p-6 shadow-sm flex flex-col justify-between space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold uppercase tracking-wider text-amber-100">
@@ -1270,7 +1552,6 @@ export default function FlotaPage() {
               </div>
             </div>
 
-            {/* Cuadro Azul/Pizarra: Vencimientos */}
             {vencimientoCamionActivo && (
               <div className="rounded-3xl bg-gradient-to-br from-sky-800 to-slate-900 text-white p-6 shadow-sm flex flex-col justify-between space-y-4">
                 <div className="flex items-center justify-between gap-2">
@@ -1317,12 +1598,12 @@ export default function FlotaPage() {
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
                 <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
                   <Fuel className="w-4 h-4 text-emerald-600" />
-                  Detalle de combustible trasladado
+                  Detalle de combustible cargado
                 </h2>
                 <div className="flex items-center gap-3 text-xs font-bold">
                   <span className="text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-full">
                     Total litros:{" "}
-                    {totalLitrosTrasladadosMes.toLocaleString("es-AR")} L
+                    {totalLitrosCargadosMes.toLocaleString("es-AR")} L
                   </span>
                   <span className="text-sky-800 bg-sky-50 px-2.5 py-1 rounded-full">
                     Viajes: {viajesCamionMes.length}
@@ -1349,7 +1630,9 @@ export default function FlotaPage() {
                         <th className="py-2 pr-3">Fecha</th>
                         <th className="py-2 px-3">Estación / Cliente</th>
                         <th className="py-2 px-3">KM</th>
-                        <th className="py-2 pl-3 text-right">Litros</th>
+                        <th className="py-2 px-3 text-right">Importe</th>
+                        <th className="py-2 px-3 text-right">Litros</th>
+                        <th className="py-2 pl-3 text-right">Acciones</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1378,15 +1661,43 @@ export default function FlotaPage() {
                               {formatearFecha(c.fecha)}
                             </td>
                             <td className="py-2.5 px-3 text-slate-600">
-                              {etiquetaOrigen || "Sin especificar"}
+                              {etiquetaOrigen ||
+                                (String(c.observaciones || "").includes(
+                                  "Estación: Otra",
+                                )
+                                  ? "Otra (pago en el momento)"
+                                  : "Sin especificar")}
                             </td>
                             <td className="py-2.5 px-3 font-mono text-slate-600">
                               {c.kilometros
                                 ? `${Number(c.kilometros).toLocaleString("es-AR")} km`
                                 : "-"}
                             </td>
-                            <td className="py-2.5 pl-3 text-right font-mono font-bold text-emerald-700">
+                            <td className="py-2.5 px-3 text-right font-mono text-slate-700">
+                              {formatearMoneda(c.importe)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-700">
                               {Number(c.litros || 0).toLocaleString("es-AR")} L
+                            </td>
+                            <td className="py-2.5 pl-3 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => abrirModalCombustible(c)}
+                                  title="Editar consumo"
+                                  className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-200/70 cursor-pointer"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleEliminarConsumo(c)}
+                                  title="Eliminar consumo"
+                                  className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -1398,20 +1709,22 @@ export default function FlotaPage() {
             </div>
           )}
 
-          {/* Formulario separado: Cargar service / Cargar reparación */}
           {vistaServices === "form" && (
             <div className="bg-white rounded-3xl border border-amber-200 shadow-xs p-5 space-y-3">
               <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
                 <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
                   <Wrench className="w-4 h-4 text-amber-600" />
-                  {formService.tipo === "SERVICE"
-                    ? "Cargar service"
-                    : "Cargar reparación"}
+                  {serviceEditando
+                    ? `Editar ${formService.tipo === "SERVICE" ? "service" : "reparación"}`
+                    : formService.tipo === "SERVICE"
+                      ? "Cargar service"
+                      : "Cargar reparación"}
                 </h2>
                 <button
                   type="button"
                   onClick={() => {
                     setVistaServices(null);
+                    setServiceEditando(null);
                     setMostrarObservacionService(false);
                   }}
                   className="text-slate-400 hover:text-slate-600 cursor-pointer"
@@ -1439,7 +1752,24 @@ export default function FlotaPage() {
                   />
                 </div>
 
-                <div className="sm:col-span-2">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Costo ($)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="0.00"
+                    value={formService.costo}
+                    onChange={(e) =>
+                      setFormService({ ...formService, costo: e.target.value })
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                  />
+                </div>
+
+                <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                     Taller / proveedor
                   </label>
@@ -1521,6 +1851,7 @@ export default function FlotaPage() {
                       </label>
                       <input
                         type="number"
+                        min={formService.kilometros || undefined}
                         value={formService.proximo_service_km}
                         onChange={(e) =>
                           setFormService({
@@ -1602,6 +1933,7 @@ export default function FlotaPage() {
                     type="button"
                     onClick={() => {
                       setVistaServices(null);
+                      setServiceEditando(null);
                       setMostrarObservacionService(false);
                     }}
                     className="px-3 py-1.5 rounded-xl text-slate-600 hover:bg-slate-100 font-semibold cursor-pointer"
@@ -1615,16 +1947,17 @@ export default function FlotaPage() {
                   >
                     {guardandoService
                       ? "Guardando..."
-                      : formService.tipo === "SERVICE"
-                        ? "Guardar service"
-                        : "Guardar reparación"}
+                      : serviceEditando
+                        ? "Guardar cambios"
+                        : formService.tipo === "SERVICE"
+                          ? "Guardar service"
+                          : "Guardar reparación"}
                   </button>
                 </div>
               </form>
             </div>
           )}
 
-          {/* Historial */}
           {vistaServices === "historial" && (
             <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-4">
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -1649,12 +1982,19 @@ export default function FlotaPage() {
               ) : (
                 <div className="divide-y divide-slate-100">
                   {servicesCamionMes.map((s) => {
+                    const bloqueado = esServiceBloqueado(s);
                     const provNombre =
                       s.proveedor_nombre ||
                       s.proveedor_nombre_libre ||
                       (s.proveedor_id
                         ? mapaProveedores.get(Number(s.proveedor_id))?.nombre
-                        : null);
+                        : null) ||
+                      "Sin proveedor";
+
+                    const costoValor =
+                      s.costo != null && s.costo !== ""
+                        ? formatearMoneda(s.costo)
+                        : null;
 
                     return (
                       <div
@@ -1669,10 +2009,24 @@ export default function FlotaPage() {
                             <p className="font-bold text-slate-900">
                               {s.detalle}
                             </p>
+                            {costoValor && (
+                              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                {costoValor}
+                              </span>
+                            )}
+                            {bloqueado && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                                <Lock className="w-3 h-3" />
+                                Con OP / Pago
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs text-slate-500">
                             Fecha: <strong>{formatearFecha(s.fecha)}</strong>
-                            {provNombre ? ` · Taller/Prov.: ${provNombre}` : ""}
+                            {` · Proveedor: `}
+                            <strong className="text-slate-700">
+                              {provNombre}
+                            </strong>
                             {s.kilometros
                               ? ` · KM: ${Number(s.kilometros).toLocaleString("es-AR")} km`
                               : ""}
@@ -1681,6 +2035,39 @@ export default function FlotaPage() {
                               : ""}
                             {s.observaciones ? ` · ${s.observaciones}` : ""}
                           </p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {bloqueado ? (
+                            <span
+                              title="Registrado con orden de pago: no se puede editar ni eliminar"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-semibold bg-slate-100 text-slate-500"
+                            >
+                              <Lock className="w-3.5 h-3.5" />
+                              Bloqueado
+                            </span>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  abrirFormularioMantenimiento(s.tipo, s)
+                                }
+                                title="Editar registro"
+                                className="p-2 rounded-xl text-slate-600 hover:bg-slate-200/70 cursor-pointer"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleEliminarService(s)}
+                                title="Eliminar registro"
+                                className="p-2 rounded-xl text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
                     );
@@ -1692,13 +2079,47 @@ export default function FlotaPage() {
         </div>
       )}
 
+      {/* Modal Alerta Linda */}
+      {alertaModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-sm rounded-3xl border border-amber-200 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 bg-amber-50 border-b border-amber-100 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-amber-900 font-bold text-sm">
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+                <span>{alertaModal.titulo}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAlertaModal(null)}
+                className="p-1 rounded-xl text-amber-800/70 hover:bg-amber-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-sm text-slate-700">
+              <p>{alertaModal.mensaje}</p>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setAlertaModal(null)}
+                  className="px-4 py-2 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer"
+                >
+                  Entendido
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal Renovar Vencimiento + Pago Instantáneo */}
       {modalRenovarOpen && camionActivo && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-sky-50/70">
               <h2 className="text-base font-bold text-slate-800">
-                Renovar vencimiento · {camionActivo.patente}
+                Renovar vencimiento ·{" "}
+                {camionActivo.marca_modelo || camionActivo.patente}
               </h2>
               <button
                 type="button"
@@ -1915,18 +2336,23 @@ export default function FlotaPage() {
         </div>
       )}
 
-      {/* Modal Registrar carga combustible */}
+      {/* Modal Registrar / Editar carga combustible */}
       {modalCombustibleOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-emerald-50/60">
               <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
                 <Fuel className="w-4 h-4 text-emerald-700" />
-                Registrar carga combustible
+                {consumoEditando
+                  ? "Editar carga combustible"
+                  : "Registrar carga combustible"}
               </h2>
               <button
                 type="button"
-                onClick={() => setModalCombustibleOpen(false)}
+                onClick={() => {
+                  setModalCombustibleOpen(false);
+                  setConsumoEditando(null);
+                }}
                 className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -1959,8 +2385,8 @@ export default function FlotaPage() {
                     <option value="">Seleccionar camión...</option>
                     {camionesActivos.map((cm) => (
                       <option key={cm.id} value={cm.id}>
-                        {cm.patente}{" "}
-                        {cm.marca_modelo ? `· ${cm.marca_modelo}` : ""}
+                        {cm.marca_modelo || cm.patente}{" "}
+                        {cm.marca_modelo ? `· ${cm.patente}` : ""}
                       </option>
                     ))}
                   </select>
@@ -1996,11 +2422,12 @@ export default function FlotaPage() {
                     Cliente / estación
                   </label>
                   <select
+                    disabled={formCombustible.estacion_modo === "OTRA"}
                     value={formCombustible.cliente_id}
                     onChange={(e) =>
                       handleSeleccionarClienteCombustible(e.target.value)
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white disabled:bg-slate-100 disabled:text-slate-400"
                   >
                     <option value="">Seleccionar cliente...</option>
                     {clientes.map((cl) => (
@@ -2013,20 +2440,21 @@ export default function FlotaPage() {
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Estación de servicio
+                    Estación de servicio *
                   </label>
                   <select
-                    value={formCombustible.estacion_cliente_id}
+                    required
+                    value={
+                      formCombustible.estacion_modo === "OTRA"
+                        ? "__OTRA__"
+                        : formCombustible.estacion_cliente_id
+                    }
                     onChange={(e) =>
                       handleSeleccionarEstacionCombustible(e.target.value)
                     }
                     className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white"
                   >
-                    <option value="">
-                      {estacionesDisponiblesCombustible.length === 0
-                        ? "Sin estaciones cargadas"
-                        : "Seleccionar estación..."}
-                    </option>
+                    <option value="">Seleccionar estación...</option>
                     {estacionesDisponiblesCombustible.map((est) => (
                       <option key={est.id} value={est.id}>
                         {est.nombre_estacion ||
@@ -2035,11 +2463,12 @@ export default function FlotaPage() {
                         {est.localidad ? ` (${est.localidad})` : ""}
                       </option>
                     ))}
+                    <option value="__OTRA__">Otra </option>
                   </select>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
                     Fecha *
@@ -2065,12 +2494,34 @@ export default function FlotaPage() {
                   <input
                     type="number"
                     step="0.01"
+                    min="0.01"
                     required
                     value={formCombustible.litros}
                     onChange={(e) =>
                       setFormCombustible({
                         ...formCombustible,
                         litros: e.target.value,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Importe ($) *
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    placeholder="0.00"
+                    value={formCombustible.importe}
+                    onChange={(e) =>
+                      setFormCombustible({
+                        ...formCombustible,
+                        importe: e.target.value,
                       })
                     }
                     className="w-full px-3 py-2 rounded-2xl border border-slate-200"
@@ -2155,7 +2606,10 @@ export default function FlotaPage() {
               <div className="pt-2 flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setModalCombustibleOpen(false)}
+                  onClick={() => {
+                    setModalCombustibleOpen(false);
+                    setConsumoEditando(null);
+                  }}
                   className="px-4 py-2 rounded-2xl text-sm font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
                 >
                   Cancelar

@@ -95,6 +95,12 @@ function estaViajeSaldado(v) {
   return false;
 }
 
+function estaConsumoPagado(c) {
+  if (Number(c?.pagado ?? 1) === 0 || c?.pagado === false) return false;
+  if (String(c?.estado_pago || "").toUpperCase() === "PENDIENTE") return false;
+  return true;
+}
+
 function clasificarConceptoSalida(op) {
   const texto =
     `${op.tipo_concepto || ""} ${op.concepto || ""} ${op.observaciones || ""} ${op.proveedor_rubro || ""}`.toUpperCase();
@@ -164,6 +170,7 @@ function prorratearSeleccionServices(
 
 const EMPTY_ORDEN_PAGO = {
   modo: "GASTO",
+  consumo_id: null,
   proveedor_id: "",
   camion_id: "",
   fecha: hoyISO(),
@@ -366,22 +373,27 @@ export default function FinanzasPage() {
     [servicesPendientesPago],
   );
 
-  const abrirModalPagoService = useCallback(() => {
-    const primero = servicesPendientesPago[0];
-    const seleccionInicial = primero
-      ? { [Number(primero.id)]: Number(primero.saldo_pendiente) }
-      : {};
-    setMostrarObsPago(false);
-    setFormPago({
-      ...EMPTY_ORDEN_PAGO,
-      modo: "SERVICE",
-      camion_id: primero?.camion_id ? String(primero.camion_id) : "",
-      proveedor_id: primero?.proveedor_id ? String(primero.proveedor_id) : "",
-      services_seleccionados: seleccionInicial,
-      importe_total: primero ? String(primero.saldo_pendiente) : "",
-    });
-    setModalPagoOpen(true);
-  }, [servicesPendientesPago]);
+  const abrirModalPagoCombustible = useCallback(
+    (consumo) => {
+      const detalleCamion = etiquetaCamion(consumo);
+      const litrosTxt = consumo.litros
+        ? ` · ${Number(consumo.litros).toLocaleString("es-AR")} L`
+        : "";
+      setMostrarObsPago(true);
+      setFormPago({
+        ...EMPTY_ORDEN_PAGO,
+        modo: "COMBUSTIBLE",
+        consumo_id: consumo.id,
+        proveedor_id: consumo.proveedor_id ? String(consumo.proveedor_id) : "",
+        camion_id: consumo.camion_id ? String(consumo.camion_id) : "",
+        fecha: toFechaISO(consumo.fecha) || hoyISO(),
+        importe_total: String(Number(consumo.importe || 0)),
+        observaciones: `Combustible #${consumo.id} (${formatearFecha(consumo.fecha)} · ${detalleCamion}${litrosTxt})`,
+      });
+      setModalPagoOpen(true);
+    },
+    [etiquetaCamion],
+  );
 
   const viajesPendientesCobroTotal = useMemo(
     () => viajes.filter((v) => !estaViajeSaldado(v)),
@@ -445,6 +457,7 @@ export default function FinanzasPage() {
           fecha: op.fecha,
           detalle,
           monto: Number(op.importe_total || 0),
+          pagado: true,
         };
       });
 
@@ -461,6 +474,7 @@ export default function FinanzasPage() {
           fecha: n.fecha,
           detalle: nombreChofer,
           monto: Number(n.monto || 0),
+          pagado: true,
         };
       });
 
@@ -472,6 +486,8 @@ export default function FinanzasPage() {
         fecha: c.fecha,
         detalle: `${etiquetaCamion(c)}${c.litros ? ` · ${Number(c.litros).toLocaleString("es-AR")} L` : ""}`,
         monto: Number(c.importe || 0),
+        pagado: estaConsumoPagado(c),
+        consumoOriginal: c,
       }));
 
     const salidas = [
@@ -487,6 +503,9 @@ export default function FinanzasPage() {
       .filter((x) => !x.pagado)
       .reduce((a, x) => a + x.monto, 0);
     const totalSalidas = salidas.reduce((a, x) => a + x.monto, 0);
+    const totalSalidasPendientes = salidas
+      .filter((x) => x.rubro === "COMBUSTIBLE" && !x.pagado)
+      .reduce((a, x) => a + x.monto, 0);
     const diferencia = Number((totalEntradasPagadas - totalSalidas).toFixed(2));
 
     return {
@@ -496,6 +515,7 @@ export default function FinanzasPage() {
       totalEntradasPagadas,
       totalEntradasPendientes,
       totalSalidas,
+      totalSalidasPendientes,
       diferencia,
     };
   }, [
@@ -716,6 +736,7 @@ export default function FinanzasPage() {
     setError("");
 
     const esService = formPago.modo === "SERVICE";
+    const esCombustible = formPago.modo === "COMBUSTIBLE";
     const totalOrden = Number(formPago.importe_total || 0);
 
     const idsSeleccionados = Object.keys(formPago.services_seleccionados).map(
@@ -773,7 +794,11 @@ export default function FinanzasPage() {
         importe_total: totalOrden,
         observaciones: obsFinal || null,
         concepto_compra: formPago.observaciones?.trim() || null,
-        crear_compra_administrativa: !esService,
+        crear_compra_administrativa: !esService && !esCombustible,
+        consumo_id:
+          esCombustible && formPago.consumo_id
+            ? Number(formPago.consumo_id)
+            : null,
         items,
       };
 
@@ -781,10 +806,22 @@ export default function FinanzasPage() {
         method: "POST",
         body: JSON.stringify(payload),
       });
+
+      if (esCombustible && formPago.consumo_id) {
+        await apiRequest(`/flota/consumos/${formPago.consumo_id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ pagado: 1, estado_pago: "PAGADO" }),
+        }).catch(() => null);
+      }
+
       setModalPagoOpen(false);
       setFormPago(EMPTY_ORDEN_PAGO);
       setMostrarObsPago(false);
-      setAvisoOk("Orden de pago registrada.");
+      setAvisoOk(
+        esCombustible
+          ? "Pago de combustible registrado."
+          : "Orden de pago registrada.",
+      );
       await cargarTodo();
     } catch (err) {
       setError(err.message || "No se pudo registrar la orden de pago");
@@ -896,7 +933,6 @@ export default function FinanzasPage() {
   );
 
   const hayViajesPendientesCobro = viajesPendientesCobroTotal.length > 0;
-  const cantidadServicesPendientes = servicesPendientesPago.length;
 
   const nombreProveedorBloqueado = formPago.proveedor_id
     ? mapaProveedores.get(Number(formPago.proveedor_id))?.nombre ||
@@ -914,6 +950,59 @@ export default function FinanzasPage() {
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
+              onClick={() => {
+                setMostrarObsPago(false);
+                setFormPago({
+                  ...EMPTY_ORDEN_PAGO,
+                  modo: "GASTO",
+                  consumo_id: null,
+                  services_seleccionados: {},
+                });
+                setModalPagoOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-sm transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Nueva orden de pago
+            </button>
+
+            <button
+              type="button"
+              disabled={servicesPendientesPago.length === 0}
+              onClick={() => {
+                const primer = servicesPendientesPago[0];
+                const seleccionInicial = primer
+                  ? { [Number(primer.id)]: Number(primer.saldo_pendiente) }
+                  : {};
+                setMostrarObsPago(false);
+                setFormPago({
+                  ...EMPTY_ORDEN_PAGO,
+                  modo: "SERVICE",
+                  consumo_id: null,
+                  camion_id: primer?.camion_id ? String(primer.camion_id) : "",
+                  proveedor_id: primer?.proveedor_id
+                    ? String(primer.proveedor_id)
+                    : "",
+                  services_seleccionados: seleccionInicial,
+                  importe_total: primer
+                    ? String(Number(primer.saldo_pendiente).toFixed(2))
+                    : "",
+                });
+                setModalPagoOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold bg-white/95 hover:bg-white text-slate-900 disabled:opacity-45 disabled:cursor-not-allowed shadow-sm transition cursor-pointer"
+            >
+              <Wrench className="w-4 h-4 text-amber-700" />
+              Pagar service / reparación
+              {servicesPendientesPago.length > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[11px] bg-amber-100 text-amber-900">
+                  {servicesPendientesPago.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               disabled={!hayViajesPendientesCobro}
               onClick={() => {
                 setFormCobro(EMPTY_COBRO);
@@ -928,32 +1017,6 @@ export default function FinanzasPage() {
                   {viajesPendientesCobroTotal.length}
                 </span>
               )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setMostrarObsPago(false);
-                setFormPago({ ...EMPTY_ORDEN_PAGO, modo: "GASTO" });
-                setModalPagoOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-sm transition cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              Nueva orden de pago
-            </button>
-
-            <button
-              type="button"
-              disabled={cantidadServicesPendientes === 0}
-              onClick={abrirModalPagoService}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold bg-white/95 hover:bg-white text-amber-950 disabled:opacity-45 disabled:cursor-not-allowed shadow-sm transition cursor-pointer"
-            >
-              <Wrench className="w-4 h-4" />
-              Pagar service / reparación
-              <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[11px] bg-amber-200 text-amber-950">
-                {cantidadServicesPendientes}
-              </span>
             </button>
           </div>
         </div>
@@ -1169,9 +1232,17 @@ export default function FinanzasPage() {
 
             <div className="bg-rose-50/45 rounded-3xl border border-rose-200 shadow-xs p-5 space-y-3">
               <div className="flex items-center justify-between border-b border-rose-200/80 pb-2.5">
-                <h2 className="text-sm font-extrabold text-rose-950 uppercase tracking-wider">
-                  Salidas ({datosResumen.salidas.length})
-                </h2>
+                <div>
+                  <h2 className="text-sm font-extrabold text-rose-950 uppercase tracking-wider">
+                    Salidas ({datosResumen.salidas.length})
+                  </h2>
+                  {datosResumen.totalSalidasPendientes > 0 && (
+                    <p className="text-[11px] font-semibold text-amber-900">
+                      Combustible impago:{" "}
+                      {formatearMoneda(datosResumen.totalSalidasPendientes)}
+                    </p>
+                  )}
+                </div>
                 <span className="text-sm font-black font-mono text-rose-900 bg-rose-100 px-3 py-1 rounded-xl">
                   {formatearMoneda(datosResumen.totalSalidas)}
                 </span>
@@ -1191,22 +1262,59 @@ export default function FinanzasPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {datosResumen.salidas.map((item) => (
-                        <tr key={item.id} className="hover:bg-rose-50/40">
-                          <td className="py-2 px-3 font-semibold text-slate-700 whitespace-nowrap">
-                            {formatearFecha(item.fecha)}
-                          </td>
-                          <td className="py-2 px-3 text-slate-800">
-                            <span className="inline-block text-[10px] font-bold uppercase bg-rose-100 text-rose-800 px-1.5 py-0.5 rounded-md mr-1.5">
-                              {item.rubro}
-                            </span>
-                            {item.detalle}
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono font-bold text-rose-700 whitespace-nowrap">
-                            {formatearMoneda(item.monto)}
-                          </td>
-                        </tr>
-                      ))}
+                      {datosResumen.salidas.map((item) => {
+                        const combustibleImpago =
+                          item.rubro === "COMBUSTIBLE" && !item.pagado;
+                        return (
+                          <tr
+                            key={item.id}
+                            className={
+                              combustibleImpago
+                                ? "bg-amber-100/75 text-amber-950 hover:bg-amber-100"
+                                : "hover:bg-rose-50/40"
+                            }
+                          >
+                            <td className="py-2 px-3 font-semibold text-slate-700 whitespace-nowrap">
+                              {formatearFecha(item.fecha)}
+                            </td>
+                            <td className="py-2 px-3 text-slate-800">
+                              <span
+                                className={`inline-block text-[10px] font-bold uppercase px-1.5 py-0.5 rounded-md mr-1.5 ${
+                                  combustibleImpago
+                                    ? "bg-amber-200 text-amber-950"
+                                    : "bg-rose-100 text-rose-800"
+                                }`}
+                              >
+                                {item.rubro}
+                              </span>
+                              <span>{item.detalle}</span>
+                              {combustibleImpago && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    abrirModalPagoCombustible(
+                                      item.consumoOriginal,
+                                    )
+                                  }
+                                  className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-600/30 transition cursor-pointer align-middle"
+                                >
+                                  <Fuel className="w-3 h-3" />
+                                  Pagar
+                                </button>
+                              )}
+                            </td>
+                            <td
+                              className={`py-2 px-3 text-right font-mono font-bold whitespace-nowrap ${
+                                combustibleImpago
+                                  ? "text-amber-950"
+                                  : "text-rose-700"
+                              }`}
+                            >
+                              {formatearMoneda(item.monto)}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1370,29 +1478,6 @@ export default function FinanzasPage() {
             <h2 className="text-base font-extrabold text-amber-950">
               Órdenes de pago ({ordenesPago.length})
             </h2>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setMostrarObsPago(false);
-                  setFormPago({ ...EMPTY_ORDEN_PAGO, modo: "GASTO" });
-                  setModalPagoOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Nueva orden de pago
-              </button>
-              <button
-                type="button"
-                disabled={cantidadServicesPendientes === 0}
-                onClick={abrirModalPagoService}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl text-xs font-bold bg-white hover:bg-amber-100 text-amber-950 border border-amber-300 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-              >
-                <Wrench className="w-3.5 h-3.5" />
-                Pagar service / reparación ({cantidadServicesPendientes})
-              </button>
-            </div>
           </div>
 
           {ordenesPago.length === 0 ? (
@@ -1568,10 +1653,20 @@ export default function FinanzasPage() {
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
             <div className="px-5 py-4 bg-amber-50 border-b border-amber-100 flex items-center justify-between">
-              <h2 className="text-base font-bold text-amber-950">
-                {formPago.modo === "SERVICE"
-                  ? "Pagar service / reparación"
-                  : "Nueva orden de pago"}
+              <h2 className="text-base font-bold text-amber-950 flex items-center gap-2">
+                {formPago.modo === "COMBUSTIBLE" ? (
+                  <>
+                    <Fuel className="w-4 h-4 text-amber-700" />
+                    Registrar pago de combustible
+                  </>
+                ) : formPago.modo === "SERVICE" ? (
+                  <>
+                    <Wrench className="w-4 h-4 text-amber-700" />
+                    Pagar service / reparación
+                  </>
+                ) : (
+                  "Nueva orden de pago"
+                )}
               </h2>
               <button
                 type="button"

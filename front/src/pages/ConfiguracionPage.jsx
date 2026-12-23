@@ -10,6 +10,10 @@ import {
   UserX,
   Save,
   X,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  ShieldCheck,
 } from "lucide-react";
 import { apiRequest } from "../api/client";
 import NuevaUbicacionModal from "../components/NuevaUbicacionModal";
@@ -21,6 +25,180 @@ const EMPTY_USUARIO = {
   password: "",
   activo: true,
 };
+
+const MODULOS_PERMITIDOS = [
+  { value: "viajes", label: "viajes" },
+  { value: "flota", label: "flota" },
+  { value: "choferes", label: "choferes" },
+  { value: "clientes", label: "clientes" },
+  { value: "proveedores", label: "proveedores" },
+  { value: "finanzas", label: "finanzas" },
+  { value: "configuracion", label: "configuración" },
+];
+
+const TABLA_A_MODULO = {
+  viajes: "viajes",
+  viaje_recorrido: "viajes",
+  viaje_cargas: "viajes",
+  camiones: "flota",
+  services: "flota",
+  consumos_combustible: "flota",
+  choferes: "choferes",
+  chofer_novedades: "choferes",
+  chofer_licencias: "choferes",
+  clientes: "clientes",
+  proveedores: "proveedores",
+  prefacturas: "finanzas",
+  cobros_clientes: "finanzas",
+  compras_gastos: "finanzas",
+  ordenes_pago: "finanzas",
+  usuarios: "configuracion",
+  ubicaciones: "configuracion",
+  estaciones_cliente: "configuracion",
+};
+
+const ACCION_ESTILOS = {
+  CREAR: "bg-emerald-100 text-emerald-800 border-emerald-200",
+  EDITAR: "bg-amber-100 text-amber-800 border-amber-200",
+  ELIMINAR: "bg-rose-100 text-rose-800 border-rose-200",
+};
+
+function resolverModuloLog(log) {
+  if (log.modulo && MODULOS_PERMITIDOS.some((m) => m.value === log.modulo)) {
+    return log.modulo;
+  }
+  const tabla = String(log.tabla_afectada || "").toLowerCase();
+  return TABLA_A_MODULO[tabla] || "configuracion";
+}
+
+function etiquetaModulo(moduloValue) {
+  return (
+    MODULOS_PERMITIDOS.find((m) => m.value === moduloValue)?.label ||
+    "configuración"
+  );
+}
+
+function formatearFechaHora(log) {
+  const raw = log.created_at_ar || log.created_at || log.fecha;
+  if (!raw) return "-";
+
+  if (
+    typeof raw === "string" &&
+    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw)
+  ) {
+    const [fechaPart, horaPart] = raw.split(" ");
+    const [y, m, d] = fechaPart.split("-");
+    const [hh, mm] = horaPart.split(":");
+    return `${d}/${m}/${y} ${hh}:${mm}`;
+  }
+
+  let fecha;
+  if (
+    typeof raw === "string" &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(raw) &&
+    !raw.endsWith("Z") &&
+    !/[+-]\d{2}:?\d{2}$/.test(raw)
+  ) {
+    fecha = new Date(`${raw}Z`);
+  } else {
+    fecha = new Date(raw);
+  }
+
+  if (Number.isNaN(fecha.getTime())) return String(raw);
+  return fecha.toLocaleString("es-AR", {
+    timeZone: "America/Argentina/Buenos_Aires",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function limpiarDetalle(detalle) {
+  if (!detalle) return "-";
+  return String(detalle)
+    .replace(/\s*#\d+\b/g, "")
+    .replace(/\s*\(\d{4}-\d{2}-\d{2},\s*/g, " · ")
+    .replace(/\)\s*$/, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function resolverUsuarioIdLog(log) {
+  const rawId =
+    log?.usuario_id ??
+    log?.usuarioId ??
+    log?.user_id ??
+    log?.creado_por_id ??
+    log?.id_usuario ??
+    (typeof log?.usuario === "object" ? log?.usuario?.id : null);
+  if (rawId === null || rawId === undefined || rawId === "") return null;
+  const num = Number(rawId);
+  return Number.isNaN(num) ? null : num;
+}
+
+function resolverNombreUsuarioLog(
+  log,
+  mapaUsuariosPorId,
+  mapaUsuariosPorLogin,
+  mapaUsuariosPorNombre,
+) {
+  const uid = resolverUsuarioIdLog(log);
+  if (uid != null && mapaUsuariosPorId.has(uid)) {
+    return mapaUsuariosPorId.get(uid);
+  }
+
+  const candidatosLogin = [
+    log?.usuario_login,
+    log?.username,
+    log?.usuario_usuario,
+    log?.login,
+    typeof log?.usuario === "string" ? log.usuario : "",
+  ]
+    .map((v) =>
+      String(v || "")
+        .trim()
+        .toLowerCase(),
+    )
+    .filter(Boolean);
+
+  for (const login of candidatosLogin) {
+    if (mapaUsuariosPorLogin.has(login)) {
+      return mapaUsuariosPorLogin.get(login);
+    }
+  }
+
+  const candidatosNombre = [
+    log?.usuario_nombre,
+    log?.nombre_usuario,
+    log?.usuario_completo,
+    log?.autor,
+    typeof log?.usuario === "object"
+      ? log?.usuario?.nombre || log?.usuario?.usuario
+      : "",
+    typeof log?.usuario === "string" ? log.usuario : "",
+  ]
+    .map((v) => String(v || "").trim())
+    .filter(Boolean);
+
+  for (const cand of candidatosNombre) {
+    const low = cand.toLowerCase();
+    if (mapaUsuariosPorNombre.has(low)) {
+      return mapaUsuariosPorNombre.get(low);
+    }
+    if (low !== "sistema" && low !== "system" && low !== "null") {
+      return cand;
+    }
+  }
+
+  // Último recurso: si el backend no mandó usuario_id ni nombre pero sí un usuario activo único
+  if (mapaUsuariosPorId.size === 1) {
+    return Array.from(mapaUsuariosPorId.values())[0];
+  }
+
+  return "Sistema";
+}
 
 export default function ConfiguracionPage() {
   const [tab, setTab] = useState("usuarios"); // "usuarios" | "ubicaciones" | "movimientos"
@@ -44,6 +222,10 @@ export default function ConfiguracionPage() {
   // Movimientos (auditoria_logs)
   const [logs, setLogs] = useState([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [filtroUsuario, setFiltroUsuario] = useState("todos");
+  const [filtroAccion, setFiltroAccion] = useState("TODAS");
+  const [filtroModulo, setFiltroModulo] = useState("todos");
+  const [busquedaLog, setBusquedaLog] = useState("");
 
   // Eliminación
   const [eliminarCfg, setEliminarCfg] = useState({
@@ -103,6 +285,7 @@ export default function ConfiguracionPage() {
 
   useEffect(() => {
     if (tab === "movimientos") {
+      cargarUsuarios();
       cargarLogs();
     }
   }, [tab]);
@@ -113,6 +296,87 @@ export default function ConfiguracionPage() {
     );
     return ubicaciones.filter((u) => !idsConCliente.has(Number(u.id)));
   }, [ubicaciones, estaciones]);
+
+  const { mapaUsuariosPorId, mapaUsuariosPorLogin, mapaUsuariosPorNombre } =
+    useMemo(() => {
+      const porId = new Map();
+      const porLogin = new Map();
+      const porNombre = new Map();
+      for (const u of usuarios) {
+        const nombreVisible = String(u.nombre || u.usuario || "").trim();
+        if (!nombreVisible) continue;
+        if (u.id != null) {
+          porId.set(Number(u.id), nombreVisible);
+        }
+        if (u.usuario) {
+          porLogin.set(String(u.usuario).trim().toLowerCase(), nombreVisible);
+        }
+        if (u.nombre) {
+          porNombre.set(String(u.nombre).trim().toLowerCase(), nombreVisible);
+        }
+      }
+      return {
+        mapaUsuariosPorId: porId,
+        mapaUsuariosPorLogin: porLogin,
+        mapaUsuariosPorNombre: porNombre,
+      };
+    }, [usuarios]);
+
+  const opcionesUsuarios = useMemo(() => {
+    const lista = [...usuarios].sort((a, b) =>
+      String(a.nombre || "").localeCompare(String(b.nombre || ""), "es"),
+    );
+    return lista.map((u) => ({
+      id: String(u.id),
+      nombre: u.nombre || u.usuario,
+    }));
+  }, [usuarios]);
+
+  const logsFiltrados = useMemo(() => {
+    const q = busquedaLog.trim().toLowerCase();
+    return logs.filter((log) => {
+      if (filtroUsuario !== "todos") {
+        const uid = resolverUsuarioIdLog(log);
+        if (uid == null || String(uid) !== filtroUsuario) return false;
+      }
+
+      const accion = String(log.accion || log.evento || "").toUpperCase();
+      if (filtroAccion !== "TODAS" && accion !== filtroAccion) return false;
+
+      const moduloLog = resolverModuloLog(log);
+      if (filtroModulo !== "todos" && moduloLog !== filtroModulo) return false;
+
+      if (q) {
+        const nombreUsr = resolverNombreUsuarioLog(
+          log,
+          mapaUsuariosPorId,
+          mapaUsuariosPorLogin,
+          mapaUsuariosPorNombre,
+        );
+        const texto = [
+          nombreUsr,
+          moduloLog,
+          accion,
+          limpiarDetalle(log.detalle || log.descripcion),
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!texto.includes(q)) return false;
+      }
+
+      return true;
+    });
+  }, [
+    logs,
+    filtroUsuario,
+    filtroAccion,
+    filtroModulo,
+    busquedaLog,
+    mapaUsuariosPorId,
+    mapaUsuariosPorLogin,
+    mapaUsuariosPorNombre,
+  ]);
 
   const abrirNuevoUsuario = () => {
     setUsuarioEditando(null);
@@ -177,54 +441,69 @@ export default function ConfiguracionPage() {
     }
   };
 
+  const limpiarFiltrosLogs = () => {
+    setFiltroUsuario("todos");
+    setFiltroAccion("TODAS");
+    setFiltroModulo("todos");
+    setBusquedaLog("");
+  };
+
   return (
     <div className="p-4 sm:p-6 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <h1 className="text-2xl sm:text-3xl font-bold text-slate-800">
-          Configuración
-        </h1>
+      <section className="rounded-3xl border border-amber-200/80 bg-gradient-to-r from-amber-50 via-yellow-50/70 to-orange-50/60 p-5 sm:p-6 shadow-xs">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/15 text-amber-900 text-xs font-semibold">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Administración del sistema
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">
+              Configuración
+            </h1>
+          </div>
 
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => setTab("usuarios")}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-sm font-semibold transition cursor-pointer ${
-              tab === "usuarios"
-                ? "neuro-btn-active text-white"
-                : "neuro-btn text-slate-700"
-            }`}
-          >
-            <Users className="w-4 h-4" />
-            Usuarios
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setTab("usuarios")}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl text-sm font-semibold transition cursor-pointer ${
+                tab === "usuarios"
+                  ? "bg-amber-600 text-white shadow-sm hover:bg-amber-700"
+                  : "neuro-btn text-slate-700 hover:text-amber-900"
+              }`}
+            >
+              <Users className="w-4 h-4" />
+              Usuarios
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setTab("ubicaciones")}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-sm font-semibold transition cursor-pointer ${
-              tab === "ubicaciones"
-                ? "neuro-btn-active text-white"
-                : "neuro-btn text-slate-700"
-            }`}
-          >
-            <MapPin className="w-4 h-4" />
-            Ubicaciones
-          </button>
+            <button
+              type="button"
+              onClick={() => setTab("ubicaciones")}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl text-sm font-semibold transition cursor-pointer ${
+                tab === "ubicaciones"
+                  ? "bg-amber-600 text-white shadow-sm hover:bg-amber-700"
+                  : "neuro-btn text-slate-700 hover:text-amber-900"
+              }`}
+            >
+              <MapPin className="w-4 h-4" />
+              Ubicaciones
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setTab("movimientos")}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-sm font-semibold transition cursor-pointer ${
-              tab === "movimientos"
-                ? "neuro-btn-active text-white"
-                : "neuro-btn text-slate-700"
-            }`}
-          >
-            <History className="w-4 h-4" />
-            Movimientos
-          </button>
+            <button
+              type="button"
+              onClick={() => setTab("movimientos")}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl text-sm font-semibold transition cursor-pointer ${
+                tab === "movimientos"
+                  ? "bg-amber-600 text-white shadow-sm hover:bg-amber-700"
+                  : "neuro-btn text-slate-700 hover:text-amber-900"
+              }`}
+            >
+              <History className="w-4 h-4" />
+              Movimientos
+            </button>
+          </div>
         </div>
-      </div>
+      </section>
 
       {tab === "usuarios" && (
         <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-4">
@@ -259,7 +538,7 @@ export default function ConfiguracionPage() {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {usuarios.map((u) => (
-                    <tr key={u.id} className="hover:bg-slate-50">
+                    <tr key={u.id} className="hover:bg-amber-50/30">
                       <td className="py-3 px-3 font-semibold text-slate-800">
                         {u.nombre}
                       </td>
@@ -395,15 +674,115 @@ export default function ConfiguracionPage() {
       )}
 
       {tab === "movimientos" && (
-        <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-4">
-          <h2 className="text-base font-bold text-slate-800">Movimientos</h2>
+        <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <h2 className="text-base font-bold text-slate-800">
+              Movimientos del sistema
+            </h2>
+
+            <button
+              type="button"
+              onClick={() => {
+                cargarUsuarios();
+                cargarLogs();
+              }}
+              disabled={loadingLogs}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-2xl border border-amber-200 bg-amber-50 text-amber-900 text-xs sm:text-sm font-semibold hover:bg-amber-100 disabled:opacity-60 cursor-pointer self-start sm:self-auto"
+            >
+              <RefreshCw
+                className={`w-4 h-4 ${loadingLogs ? "animate-spin" : ""}`}
+              />
+              Actualizar
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={busquedaLog}
+                onChange={(e) => setBusquedaLog(e.target.value)}
+                placeholder="Buscar detalle o usuario..."
+                className="w-full pl-9 pr-3 py-2 rounded-xl bg-white border border-slate-200 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-amber-400"
+              />
+            </div>
+
+            <select
+              value={filtroUsuario}
+              onChange={(e) => setFiltroUsuario(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs sm:text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-400"
+            >
+              <option value="todos">Todos los usuarios</option>
+              {opcionesUsuarios.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.nombre}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={filtroModulo}
+              onChange={(e) => setFiltroModulo(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs sm:text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-400"
+            >
+              <option value="todos">Todos los módulos</option>
+              {MODULOS_PERMITIDOS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <select
+                  value={filtroAccion}
+                  onChange={(e) => setFiltroAccion(e.target.value)}
+                  className="w-full pl-8 pr-3 py-2 rounded-xl bg-white border border-slate-200 text-xs sm:text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                >
+                  <option value="TODAS">Todas las acciones</option>
+                  <option value="CREAR">CREAR</option>
+                  <option value="EDITAR">EDITAR</option>
+                  <option value="ELIMINAR">ELIMINAR</option>
+                </select>
+              </div>
+
+              {(filtroUsuario !== "todos" ||
+                filtroAccion !== "TODAS" ||
+                filtroModulo !== "todos" ||
+                busquedaLog.trim()) && (
+                <button
+                  type="button"
+                  onClick={limpiarFiltrosLogs}
+                  className="px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-200/70 cursor-pointer"
+                  title="Limpiar filtros"
+                >
+                  Limpiar
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>
+              Mostrando{" "}
+              <strong className="text-slate-700">{logsFiltrados.length}</strong>{" "}
+              de <strong className="text-slate-700">{logs.length}</strong>{" "}
+              movimientos
+            </span>
+          </div>
+
           {loadingLogs ? (
-            <p className="text-sm text-slate-500 py-4">
+            <p className="text-sm text-slate-500 py-6 text-center">
               Cargando movimientos...
             </p>
-          ) : logs.length === 0 ? (
-            <p className="text-sm text-slate-500 py-4">
-              Sin registros en auditoría todavía.
+          ) : logsFiltrados.length === 0 ? (
+            <p className="text-sm text-slate-500 py-6 text-center">
+              {logs.length === 0
+                ? "Sin registros en auditoría todavía."
+                : "No hay movimientos que coincidan con los filtros."}
             </p>
           ) : (
             <div className="overflow-x-auto">
@@ -413,29 +792,53 @@ export default function ConfiguracionPage() {
                     <th className="py-2.5 px-3">Fecha</th>
                     <th className="py-2.5 px-3">Usuario</th>
                     <th className="py-2.5 px-3">Acción</th>
+                    <th className="py-2.5 px-3">Módulo</th>
                     <th className="py-2.5 px-3">Detalle</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {logs.map((log, i) => (
-                    <tr key={log.id ?? i} className="hover:bg-slate-50">
-                      <td className="py-2.5 px-3 text-xs text-slate-500 font-mono">
-                        {log.created_at || log.fecha || "-"}
-                      </td>
-                      <td className="py-2.5 px-3 font-medium text-slate-800">
-                        {log.usuario ||
-                          log.usuario_nombre ||
-                          log.usuario_id ||
-                          "-"}
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-700">
-                        {log.accion || log.evento || "-"}
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-600 text-xs">
-                        {log.detalle || log.descripcion || "-"}
-                      </td>
-                    </tr>
-                  ))}
+                  {logsFiltrados.map((log, i) => {
+                    const accion = String(
+                      log.accion || log.evento || "",
+                    ).toUpperCase();
+                    const badgeClass =
+                      ACCION_ESTILOS[accion] ||
+                      "bg-slate-100 text-slate-700 border-slate-200";
+                    const usuarioTexto = resolverNombreUsuarioLog(
+                      log,
+                      mapaUsuariosPorId,
+                      mapaUsuariosPorLogin,
+                      mapaUsuariosPorNombre,
+                    );
+                    const moduloTexto = etiquetaModulo(resolverModuloLog(log));
+                    const detalleTexto = limpiarDetalle(
+                      log.detalle || log.descripcion,
+                    );
+
+                    return (
+                      <tr key={log.id ?? i} className="hover:bg-amber-50/30">
+                        <td className="py-2.5 px-3 text-xs text-slate-500 font-mono whitespace-nowrap">
+                          {formatearFechaHora(log)}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap font-semibold text-slate-800">
+                          {usuarioTexto}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${badgeClass}`}
+                          >
+                            {accion || "-"}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap font-medium text-slate-700">
+                          {moduloTexto}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600 text-xs max-w-xl">
+                          {detalleTexto}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -443,7 +846,6 @@ export default function ConfiguracionPage() {
         </div>
       )}
 
-      {/* Modal Usuario */}
       {modalUsuarioOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-md rounded-3xl border border-slate-200 shadow-xl overflow-hidden">
@@ -478,7 +880,7 @@ export default function ConfiguracionPage() {
                   onChange={(e) =>
                     setFormUsuario({ ...formUsuario, nombre: e.target.value })
                   }
-                  className="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
+                  className="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400"
                 />
               </div>
 
@@ -493,7 +895,7 @@ export default function ConfiguracionPage() {
                   onChange={(e) =>
                     setFormUsuario({ ...formUsuario, usuario: e.target.value })
                   }
-                  className="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
+                  className="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400"
                 />
               </div>
 
@@ -509,7 +911,7 @@ export default function ConfiguracionPage() {
                   onChange={(e) =>
                     setFormUsuario({ ...formUsuario, password: e.target.value })
                   }
-                  className="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
+                  className="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400"
                 />
               </div>
 
@@ -520,7 +922,7 @@ export default function ConfiguracionPage() {
                   onChange={(e) =>
                     setFormUsuario({ ...formUsuario, activo: e.target.checked })
                   }
-                  className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                  className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
                 />
                 Usuario activo
               </label>

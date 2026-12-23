@@ -1,4 +1,5 @@
 import pool from "../config/db.js";
+import { registrarAuditoria } from "./auth.controller.js";
 
 const CAMPO_VENCIMIENTO_POR_TIPO = {
   VTV: "vencimiento_vtv",
@@ -7,6 +8,19 @@ const CAMPO_VENCIMIENTO_POR_TIPO = {
 };
 
 const METODOS_PAGO_OP = new Set(["TRANSFERENCIA", "ECHEQ", "EFECTIVO"]);
+
+function normalizarPagado(body, fallback = 0) {
+  if (
+    body?.pagado !== undefined &&
+    body?.pagado !== null &&
+    body?.pagado !== ""
+  ) {
+    return Number(body.pagado) ? 1 : 0;
+  }
+  if (body?.es_otra_estacion) return 1;
+  if (String(body?.estado_pago || "").toUpperCase() === "PAGADA") return 1;
+  return Number(fallback) ? 1 : 0;
+}
 
 async function resolverProveedorGenericoId(conn) {
   const [[existente]] = await conn.query(
@@ -25,13 +39,55 @@ async function resolverProveedorGenericoId(conn) {
   return Number(insertado.insertId);
 }
 
+async function resolverProveedorIdLibre(
+  conn,
+  provId,
+  provLibre,
+  tipoNorm = "SERVICE",
+) {
+  let provIdNum = provId ? Number(provId) : null;
+  let proveedorCreado = null;
+  const provLibreInput = String(provLibre || "").trim();
+
+  if (!provIdNum && provLibreInput) {
+    const [[provExistente]] = await conn.query(
+      "SELECT id, nombre, rubro FROM proveedores WHERE LOWER(TRIM(nombre)) = LOWER(?) LIMIT 1",
+      [provLibreInput],
+    );
+
+    if (provExistente?.id) {
+      provIdNum = Number(provExistente.id);
+      proveedorCreado = provExistente;
+    } else {
+      const rubroNuevo = tipoNorm === "REPARACION" ? "OTRO" : "TALLER";
+      const [provRes] = await conn.query(
+        "INSERT INTO proveedores (nombre, rubro, activo) VALUES (?, ?, 1)",
+        [provLibreInput, rubroNuevo],
+      );
+      provIdNum = Number(provRes.insertId);
+      const [[nuevoProv]] = await conn.query(
+        "SELECT * FROM proveedores WHERE id = ?",
+        [provIdNum],
+      );
+      proveedorCreado = nuevoProv || {
+        id: provIdNum,
+        nombre: provLibreInput,
+        rubro: rubroNuevo,
+        activo: 1,
+      };
+    }
+  }
+
+  return { provIdNum, proveedorCreado, provLibreInput };
+}
+
 export const listarCamiones = async (req, res) => {
   try {
     const incluirInactivos = req.query.incluirInactivos === "1";
     const whereSql = incluirInactivos ? "" : "WHERE activo = 1";
 
     const [rows] = await pool.query(
-      `SELECT * FROM camiones ${whereSql} ORDER BY patente`,
+      `SELECT * FROM camiones ${whereSql} ORDER BY COALESCE(marca_modelo, patente), patente`,
     );
     res.json(rows);
   } catch (err) {
@@ -56,12 +112,14 @@ export const crearCamion = async (req, res) => {
       return res.status(400).json({ error: "La patente es obligatoria" });
     }
 
+    const patenteFinal = String(patente).trim().toUpperCase();
+
     const [result] = await pool.query(
       `INSERT INTO camiones
        (patente, marca_modelo, anio, kilometros_actuales, vencimiento_vtv, vencimiento_seguro, vencimiento_habilitacion, activo)
        VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
       [
-        String(patente).trim().toUpperCase(),
+        patenteFinal,
         marca_modelo?.trim() || null,
         anio !== "" && anio != null ? Number(anio) : null,
         kilometros_actuales !== "" && kilometros_actuales != null
@@ -73,11 +131,26 @@ export const crearCamion = async (req, res) => {
       ],
     );
 
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "camiones",
+      registroId: result.insertId,
+      accion: "CREAR",
+      detalle: ["Crear camión", patenteFinal, marca_modelo?.trim()]
+        .filter(Boolean)
+        .join(" · "),
+    });
+
     const [[creado]] = await pool.query("SELECT * FROM camiones WHERE id = ?", [
       result.insertId,
     ]);
     res.status(201).json(creado);
   } catch (err) {
+    if (err?.code === "ER_DUP_ENTRY") {
+      return res
+        .status(409)
+        .json({ error: "Ya existe un camión con esa patente" });
+    }
     console.error("[crearCamion]", err);
     res.status(500).json({ error: err.message || "Error al crear camión" });
   }
@@ -159,12 +232,32 @@ export const actualizarCamion = async (req, res) => {
       ],
     );
 
+    const modeloFinal =
+      marca_modelo !== undefined
+        ? marca_modelo?.trim() || null
+        : existente.marca_modelo;
+
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "camiones",
+      registroId: Number(id),
+      accion: "EDITAR",
+      detalle: ["Editar camión", patenteFinal, modeloFinal]
+        .filter(Boolean)
+        .join(" · "),
+    });
+
     const [[actualizado]] = await pool.query(
       "SELECT * FROM camiones WHERE id = ?",
       [id],
     );
     res.json(actualizado);
   } catch (err) {
+    if (err?.code === "ER_DUP_ENTRY") {
+      return res
+        .status(409)
+        .json({ error: "Ya existe un camión con esa patente" });
+    }
     console.error("[actualizarCamion]", err);
     res
       .status(500)
@@ -173,48 +266,45 @@ export const actualizarCamion = async (req, res) => {
 };
 
 export const renovarVencimientoCamion = async (req, res) => {
+  const { id } = req.params;
+  const {
+    tipo,
+    nueva_fecha,
+    fecha_pago,
+    importe,
+    proveedor_id,
+    metodo_pago = "TRANSFERENCIA",
+    numero_referencia,
+    observaciones,
+  } = req.body;
+
+  const tipoNorm = String(tipo || "")
+    .trim()
+    .toUpperCase();
+  const columnaVenc = CAMPO_VENCIMIENTO_POR_TIPO[tipoNorm];
+
+  if (!columnaVenc) {
+    return res.status(400).json({
+      error: "Tipo de vencimiento inválido (VTV, SEGURO o HABILITACION)",
+    });
+  }
+  if (!nueva_fecha) {
+    return res.status(400).json({ error: "La nueva fecha es obligatoria" });
+  }
+
+  const importeNum = importe !== "" && importe != null ? Number(importe) : 0;
+  if (Number.isNaN(importeNum) || importeNum < 0) {
+    return res.status(400).json({ error: "Importe inválido" });
+  }
+
   const conn = await pool.getConnection();
+  let enTransaccion = false;
   try {
-    const { id } = req.params;
-    const {
-      tipo,
-      nueva_fecha,
-      fecha_pago,
-      importe,
-      proveedor_id,
-      metodo_pago = "TRANSFERENCIA",
-      numero_referencia,
-      observaciones,
-    } = req.body;
-
-    const tipoNorm = String(tipo || "")
-      .trim()
-      .toUpperCase();
-    const columnaVenc = CAMPO_VENCIMIENTO_POR_TIPO[tipoNorm];
-
-    if (!columnaVenc) {
-      conn.release();
-      return res.status(400).json({
-        error: "Tipo de vencimiento inválido (VTV, SEGURO o HABILITACION)",
-      });
-    }
-    if (!nueva_fecha) {
-      conn.release();
-      return res.status(400).json({ error: "La nueva fecha es obligatoria" });
-    }
-
     const [[camion]] = await conn.query("SELECT * FROM camiones WHERE id = ?", [
       id,
     ]);
     if (!camion) {
-      conn.release();
       return res.status(404).json({ error: "Camión no encontrado" });
-    }
-
-    const importeNum = importe !== "" && importe != null ? Number(importe) : 0;
-    if (Number.isNaN(importeNum) || importeNum < 0) {
-      conn.release();
-      return res.status(400).json({ error: "Importe inválido" });
     }
 
     const metodoNorm = String(metodo_pago || "TRANSFERENCIA")
@@ -234,6 +324,7 @@ export const renovarVencimientoCamion = async (req, res) => {
       null;
 
     await conn.beginTransaction();
+    enTransaccion = true;
 
     await conn.query(`UPDATE camiones SET ${columnaVenc} = ? WHERE id = ?`, [
       nueva_fecha,
@@ -264,7 +355,7 @@ export const renovarVencimientoCamion = async (req, res) => {
       );
       compraGastoId = cgRes.insertId;
 
-      const numeroOrden = `OP-REN-${Date.now()}`;
+      const numeroOrden = `OP-REN-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
       const [opRes] = await conn.query(
         `INSERT INTO ordenes_pago
          (proveedor_id, numero_orden, fecha, metodo_pago, numero_referencia, importe_total, observaciones)
@@ -287,12 +378,30 @@ export const renovarVencimientoCamion = async (req, res) => {
            VALUES (?, ?, ?)`,
           [ordenPagoId, compraGastoId, importeNum],
         );
-      } catch {
-        // Ignorar si la tabla puente no existe
+      } catch (errItem) {
+        if (errItem?.code !== "ER_NO_SUCH_TABLE") {
+          throw errItem;
+        }
       }
     }
 
+    await registrarAuditoria(conn, {
+      usuarioId: req.user?.id,
+      tabla: "camiones",
+      registroId: Number(id),
+      accion: "EDITAR",
+      detalle: [
+        `Renovar ${tipoNorm}`,
+        camion.patente,
+        `Hasta ${nueva_fecha}`,
+        importeNum > 0 ? `$${importeNum}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    });
+
     await conn.commit();
+    enTransaccion = false;
 
     const [[camionActualizado]] = await conn.query(
       "SELECT * FROM camiones WHERE id = ?",
@@ -305,7 +414,7 @@ export const renovarVencimientoCamion = async (req, res) => {
       orden_pago_id: ordenPagoId,
     });
   } catch (err) {
-    await conn.rollback();
+    if (enTransaccion) await conn.rollback();
     console.error("[renovarVencimientoCamion]", err);
     res
       .status(500)
@@ -354,6 +463,19 @@ export const crearChofer = async (req, res) => {
       camion_habitual_id || null,
     ],
   );
+
+  const nombreCompleto = [apellido?.trim(), nombre?.trim()]
+    .filter(Boolean)
+    .join(", ");
+
+  await registrarAuditoria(pool, {
+    usuarioId: req.user?.id,
+    tabla: "choferes",
+    registroId: result.insertId,
+    accion: "CREAR",
+    detalle: ["Crear chofer", nombreCompleto].filter(Boolean).join(" · "),
+  });
+
   res.status(201).json({ id: result.insertId });
 };
 
@@ -370,33 +492,52 @@ export const crearNovedadChofer = async (req, res) => {
     "INSERT INTO chofer_novedades (chofer_id, fecha, tipo, monto, dias, observaciones) VALUES (?, ?, ?, ?, ?, ?)",
     [chofer_id, fecha, tipo, monto || 0, dias || 0, observaciones || null],
   );
+
+  const [[ch]] = await pool.query(
+    "SELECT TRIM(CONCAT(COALESCE(apellido, ''), ' ', COALESCE(nombre, ''))) AS nombre_completo FROM choferes WHERE id = ?",
+    [chofer_id],
+  );
+
+  await registrarAuditoria(pool, {
+    usuarioId: req.user?.id,
+    tabla: "chofer_novedades",
+    registroId: result.insertId,
+    accion: "CREAR",
+    detalle: ["Novedad chofer", ch?.nombre_completo, tipo, `$${monto || 0}`]
+      .filter(Boolean)
+      .join(" · "),
+  });
+
   res.status(201).json({ id: result.insertId });
 };
 
+const SELECT_SERVICE_BASE = `
+  SELECT
+    s.id,
+    s.camion_id,
+    s.proveedor_id,
+    s.fecha,
+    s.tipo,
+    s.kilometros,
+    s.proximo_service_km,
+    s.detalle,
+    s.costo,
+    s.observaciones,
+    COALESCE(c_prov.nombre, p.nombre) AS proveedor_nombre,
+    p.rubro AS proveedor_rubro,
+    cm.patente AS camion_patente,
+    cm.marca_modelo AS camion_marca_modelo
+  FROM services s
+  LEFT JOIN proveedores p ON p.id = s.proveedor_id
+  LEFT JOIN clientes c_prov ON c_prov.id = p.cliente_id
+  LEFT JOIN camiones cm ON cm.id = s.camion_id
+`;
+
 export const listarServices = async (_req, res) => {
   try {
-    const [rows] = await pool.query(`
-      SELECT
-        s.id,
-        s.camion_id,
-        s.proveedor_id,
-        s.fecha,
-        s.tipo,
-        s.kilometros,
-        s.proximo_service_km,
-        s.detalle,
-        s.costo,
-        s.observaciones,
-        COALESCE(c_prov.nombre, p.nombre) AS proveedor_nombre,
-        p.rubro AS proveedor_rubro,
-        cm.patente AS camion_patente,
-        cm.marca_modelo AS camion_marca_modelo
-      FROM services s
-      LEFT JOIN proveedores p ON p.id = s.proveedor_id
-      LEFT JOIN clientes c_prov ON c_prov.id = p.cliente_id
-      LEFT JOIN camiones cm ON cm.id = s.camion_id
-      ORDER BY s.fecha DESC, s.id DESC
-    `);
+    const [rows] = await pool.query(
+      `${SELECT_SERVICE_BASE} ORDER BY s.fecha DESC, s.id DESC`,
+    );
     res.json(rows);
   } catch (err) {
     console.error("[listarServices]", err);
@@ -405,67 +546,61 @@ export const listarServices = async (_req, res) => {
 };
 
 export const crearService = async (req, res) => {
+  const {
+    camion_id,
+    proveedor_id,
+    proveedor_nombre_libre,
+    fecha,
+    tipo,
+    kilometros,
+    proximo_service_km,
+    detalle,
+    costo,
+    observaciones,
+  } = req.body;
+
+  if (!camion_id || !fecha || !tipo || !String(detalle || "").trim()) {
+    return res
+      .status(400)
+      .json({ error: "Completá camión, fecha, tipo y detalle" });
+  }
+
+  const costoNum = costo !== "" && costo != null ? Number(costo) : 0;
+  if (Number.isNaN(costoNum) || costoNum < 0) {
+    return res.status(400).json({ error: "Costo inválido" });
+  }
+
+  const kmNum =
+    kilometros !== "" && kilometros != null ? Number(kilometros) : null;
+  const proxKmNum =
+    proximo_service_km !== "" && proximo_service_km != null
+      ? Number(proximo_service_km)
+      : null;
+
+  if (kmNum != null && proxKmNum != null && proxKmNum < kmNum) {
+    return res.status(400).json({
+      error:
+        "El próximo service (KM) no puede ser menor que los kilómetros del service.",
+    });
+  }
+
+  const tipoNorm = String(tipo || "")
+    .trim()
+    .toUpperCase();
+
   const conn = await pool.getConnection();
+  let enTransaccion = false;
   try {
-    const {
-      camion_id,
-      proveedor_id,
-      proveedor_nombre_libre,
-      fecha,
-      tipo,
-      kilometros,
-      proximo_service_km,
-      detalle,
-      costo,
-      observaciones,
-    } = req.body;
-
-    if (!camion_id || !fecha || !tipo || !String(detalle || "").trim()) {
-      conn.release();
-      return res
-        .status(400)
-        .json({ error: "Completá camión, fecha, tipo y detalle" });
-    }
-
-    const costoNum = costo !== "" && costo != null ? Number(costo) : 0;
-    const tipoNorm = String(tipo || "")
-      .trim()
-      .toUpperCase();
-    const provLibreInput = String(proveedor_nombre_libre || "").trim();
-
     await conn.beginTransaction();
+    enTransaccion = true;
 
-    let provIdNum = proveedor_id ? Number(proveedor_id) : null;
-    let proveedorCreado = null;
-
-    if (!provIdNum && provLibreInput) {
-      const [[provExistente]] = await conn.query(
-        "SELECT id, nombre, rubro FROM proveedores WHERE LOWER(TRIM(nombre)) = LOWER(?) LIMIT 1",
-        [provLibreInput],
+    const { provIdNum, proveedorCreado, provLibreInput } =
+      await resolverProveedorIdLibre(
+        conn,
+        proveedor_id,
+        proveedor_nombre_libre,
+        tipoNorm,
       );
-
-      if (provExistente?.id) {
-        provIdNum = Number(provExistente.id);
-        proveedorCreado = provExistente;
-      } else {
-        const rubroNuevo = tipoNorm === "REPARACION" ? "OTRO" : "TALLER";
-        const [provRes] = await conn.query(
-          "INSERT INTO proveedores (nombre, rubro, activo) VALUES (?, ?, 1)",
-          [provLibreInput, rubroNuevo],
-        );
-        provIdNum = Number(provRes.insertId);
-        const [[nuevoProv]] = await conn.query(
-          "SELECT * FROM proveedores WHERE id = ?",
-          [provIdNum],
-        );
-        proveedorCreado = nuevoProv || {
-          id: provIdNum,
-          nombre: provLibreInput,
-          rubro: rubroNuevo,
-          activo: 1,
-        };
-      }
-    }
 
     const detalleLimpio = String(detalle).trim();
     const obsLimpia = observaciones?.trim() || null;
@@ -479,10 +614,8 @@ export const crearService = async (req, res) => {
         provIdNum,
         fecha,
         tipoNorm,
-        kilometros !== "" && kilometros != null ? Number(kilometros) : null,
-        proximo_service_km !== "" && proximo_service_km != null
-          ? Number(proximo_service_km)
-          : null,
+        kmNum,
+        proxKmNum,
         detalleLimpio,
         costoNum,
         obsLimpia,
@@ -490,47 +623,32 @@ export const crearService = async (req, res) => {
     );
     const insertId = result.insertId;
 
-    if (provIdNum && costoNum > 0) {
-      await conn.query(
-        `INSERT INTO compras_gastos
-         (proveedor_id, camion_id, fecha, tipo_comprobante, concepto, importe_neto, iva_monto, importe_total, estado_pago)
-         VALUES (?, ?, ?, 'SERVICE', ?, ?, 0.00, ?, 'PENDIENTE')`,
-        [
-          provIdNum,
-          Number(camion_id),
-          fecha,
-          `${tipoNorm}: ${detalleLimpio}`,
-          costoNum,
-          costoNum,
-        ],
-      );
-    }
+    const [[cm]] = await conn.query(
+      "SELECT patente FROM camiones WHERE id = ?",
+      [Number(camion_id)],
+    );
+
+    await registrarAuditoria(conn, {
+      usuarioId: req.user?.id,
+      tabla: "services",
+      registroId: insertId,
+      accion: "CREAR",
+      detalle: [
+        "Service",
+        cm?.patente ? `Camión ${cm.patente}` : null,
+        tipoNorm,
+        detalleLimpio,
+        `$${costoNum}`,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    });
 
     await conn.commit();
+    enTransaccion = false;
 
     const [[creado]] = await conn.query(
-      `
-      SELECT
-        s.id,
-        s.camion_id,
-        s.proveedor_id,
-        s.fecha,
-        s.tipo,
-        s.kilometros,
-        s.proximo_service_km,
-        s.detalle,
-        s.costo,
-        s.observaciones,
-        COALESCE(c_prov.nombre, p.nombre) AS proveedor_nombre,
-        p.rubro AS proveedor_rubro,
-        cm.patente AS camion_patente,
-        cm.marca_modelo AS camion_marca_modelo
-      FROM services s
-      LEFT JOIN proveedores p ON p.id = s.proveedor_id
-      LEFT JOIN clientes c_prov ON c_prov.id = p.cliente_id
-      LEFT JOIN camiones cm ON cm.id = s.camion_id
-      WHERE s.id = ?
-      `,
+      `${SELECT_SERVICE_BASE} WHERE s.id = ?`,
       [insertId],
     );
 
@@ -544,7 +662,7 @@ export const crearService = async (req, res) => {
       proveedor_creado: proveedorCreado,
     });
   } catch (err) {
-    await conn.rollback();
+    if (enTransaccion) await conn.rollback();
     console.error("[crearService]", err);
     res.status(500).json({ error: err.message || "Error al crear service" });
   } finally {
@@ -552,21 +670,211 @@ export const crearService = async (req, res) => {
   }
 };
 
+export const actualizarService = async (req, res) => {
+  const { id } = req.params;
+  const {
+    camion_id,
+    proveedor_id,
+    proveedor_nombre_libre,
+    fecha,
+    tipo,
+    kilometros,
+    proximo_service_km,
+    detalle,
+    costo,
+    observaciones,
+  } = req.body;
+
+  const costoNum =
+    costo !== undefined && costo !== "" && costo != null ? Number(costo) : null;
+  if (costoNum !== null && (Number.isNaN(costoNum) || costoNum < 0)) {
+    return res.status(400).json({ error: "Costo inválido" });
+  }
+
+  const conn = await pool.getConnection();
+  let enTransaccion = false;
+  try {
+    const [[existente]] = await conn.query(
+      "SELECT * FROM services WHERE id = ?",
+      [id],
+    );
+    if (!existente) {
+      return res
+        .status(404)
+        .json({ error: "Registro de service no encontrado" });
+    }
+
+    const tipoNorm =
+      tipo !== undefined ? String(tipo).trim().toUpperCase() : existente.tipo;
+    const detalleLimpio =
+      detalle !== undefined ? String(detalle).trim() : existente.detalle;
+
+    if (!detalleLimpio) {
+      return res.status(400).json({ error: "El detalle es obligatorio" });
+    }
+
+    const kmFinal =
+      kilometros !== undefined
+        ? kilometros !== "" && kilometros != null
+          ? Number(kilometros)
+          : null
+        : existente.kilometros;
+    const proxKmFinal =
+      proximo_service_km !== undefined
+        ? proximo_service_km !== "" && proximo_service_km != null
+          ? Number(proximo_service_km)
+          : null
+        : existente.proximo_service_km;
+
+    if (kmFinal != null && proxKmFinal != null && proxKmFinal < kmFinal) {
+      return res.status(400).json({
+        error:
+          "El próximo service (KM) no puede ser menor que los kilómetros del service.",
+      });
+    }
+
+    await conn.beginTransaction();
+    enTransaccion = true;
+
+    let provIdFinal = existente.proveedor_id;
+    let proveedorCreado = null;
+    if (proveedor_id !== undefined || proveedor_nombre_libre !== undefined) {
+      const resuelto = await resolverProveedorIdLibre(
+        conn,
+        proveedor_id,
+        proveedor_nombre_libre,
+        tipoNorm,
+      );
+      provIdFinal = resuelto.provIdNum;
+      proveedorCreado = resuelto.proveedorCreado;
+    }
+
+    const camionIdFinal =
+      camion_id !== undefined ? Number(camion_id) : existente.camion_id;
+    const fechaFinal = fecha || existente.fecha;
+    const costoFinal = costoNum !== null ? costoNum : existente.costo;
+    const obsFinal =
+      observaciones !== undefined
+        ? observaciones?.trim() || null
+        : existente.observaciones;
+
+    await conn.query(
+      `UPDATE services
+       SET camion_id = ?, proveedor_id = ?, fecha = ?, tipo = ?, kilometros = ?, proximo_service_km = ?, detalle = ?, costo = ?, observaciones = ?
+       WHERE id = ?`,
+      [
+        camionIdFinal,
+        provIdFinal,
+        fechaFinal,
+        tipoNorm,
+        kmFinal,
+        proxKmFinal,
+        detalleLimpio,
+        costoFinal,
+        obsFinal,
+        Number(id),
+      ],
+    );
+
+    await registrarAuditoria(conn, {
+      usuarioId: req.user?.id,
+      tabla: "services",
+      registroId: Number(id),
+      accion: "EDITAR",
+      detalle: [
+        "Editar service",
+        tipoNorm,
+        detalleLimpio,
+        `$${Number(costoFinal || 0)}`,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    });
+
+    await conn.commit();
+    enTransaccion = false;
+
+    const [[actualizado]] = await conn.query(
+      `${SELECT_SERVICE_BASE} WHERE s.id = ?`,
+      [Number(id)],
+    );
+
+    res.json({
+      ...(actualizado || { id: Number(id) }),
+      proveedor_creado: proveedorCreado,
+    });
+  } catch (err) {
+    if (enTransaccion) await conn.rollback();
+    console.error("[actualizarService]", err);
+    res
+      .status(500)
+      .json({ error: err.message || "Error al actualizar service" });
+  } finally {
+    conn.release();
+  }
+};
+
+export const eliminarService = async (req, res) => {
+  const { id } = req.params;
+  const conn = await pool.getConnection();
+  let enTransaccion = false;
+  try {
+    const [[existente]] = await conn.query(
+      "SELECT * FROM services WHERE id = ?",
+      [id],
+    );
+    if (!existente) {
+      return res
+        .status(404)
+        .json({ error: "Registro de service no encontrado" });
+    }
+
+    await conn.beginTransaction();
+    enTransaccion = true;
+
+    await conn.query("DELETE FROM services WHERE id = ?", [Number(id)]);
+
+    await registrarAuditoria(conn, {
+      usuarioId: req.user?.id,
+      tabla: "services",
+      registroId: Number(id),
+      accion: "ELIMINAR",
+      detalle: ["Eliminar service", existente.tipo, existente.detalle]
+        .filter(Boolean)
+        .join(" · "),
+    });
+
+    await conn.commit();
+    enTransaccion = false;
+
+    res.json({ ok: true, id: Number(id) });
+  } catch (err) {
+    if (enTransaccion) await conn.rollback();
+    console.error("[eliminarService]", err);
+    res.status(500).json({ error: err.message || "Error al eliminar service" });
+  } finally {
+    conn.release();
+  }
+};
+
+const SELECT_CONSUMO_BASE = `
+  SELECT
+    cc.*,
+    ec.nombre_estacion,
+    c.nombre AS cliente_nombre,
+    COALESCE(c_prov.nombre, p.nombre) AS proveedor_nombre
+  FROM consumos_combustible cc
+  LEFT JOIN estaciones_cliente ec ON ec.id = cc.estacion_cliente_id
+  LEFT JOIN clientes c ON c.id = cc.cliente_id
+  LEFT JOIN proveedores p ON p.id = cc.proveedor_id
+  LEFT JOIN clientes c_prov ON c_prov.id = p.cliente_id
+`;
+
 export const listarConsumos = async (_req, res) => {
   try {
-    const [rows] = await pool.query(`
-      SELECT
-        cc.*,
-        ec.nombre_estacion,
-        c.nombre AS cliente_nombre,
-        COALESCE(c_prov.nombre, p.nombre) AS proveedor_nombre
-      FROM consumos_combustible cc
-      LEFT JOIN estaciones_cliente ec ON ec.id = cc.estacion_cliente_id
-      LEFT JOIN clientes c ON c.id = cc.cliente_id
-      LEFT JOIN proveedores p ON p.id = cc.proveedor_id
-      LEFT JOIN clientes c_prov ON c_prov.id = p.cliente_id
-      ORDER BY cc.fecha DESC, cc.id DESC
-    `);
+    const [rows] = await pool.query(
+      `${SELECT_CONSUMO_BASE} ORDER BY cc.fecha DESC, cc.id DESC`,
+    );
     res.json(rows);
   } catch (err) {
     console.error("[listarConsumos]", err);
@@ -594,6 +902,20 @@ export const crearConsumo = async (req, res) => {
     if (!camion_id || !fecha || litros == null) {
       return res.status(400).json({ error: "Completá camión, fecha y litros" });
     }
+
+    const litrosNum = Number(litros);
+    if (Number.isNaN(litrosNum) || litrosNum <= 0) {
+      return res
+        .status(400)
+        .json({ error: "Los litros deben ser mayores a 0" });
+    }
+
+    const importeNum = importe !== "" && importe != null ? Number(importe) : 0;
+    if (Number.isNaN(importeNum) || importeNum < 0) {
+      return res.status(400).json({ error: "Importe inválido" });
+    }
+
+    const pagadoFinal = normalizarPagado(req.body, 0);
 
     let estacionIdFinal = estacion_cliente_id
       ? Number(estacion_cliente_id)
@@ -629,8 +951,8 @@ export const crearConsumo = async (req, res) => {
 
     const [result] = await pool.query(
       `INSERT INTO consumos_combustible
-       (camion_id, chofer_id, estacion_cliente_id, ubicacion_id, cliente_id, proveedor_id, fecha, numero_remito, litros, importe, kilometros, observaciones)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (camion_id, chofer_id, estacion_cliente_id, ubicacion_id, cliente_id, proveedor_id, fecha, numero_remito, litros, importe, kilometros, pagado, observaciones)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         Number(camion_id),
         chofer_id ? Number(chofer_id) : null,
@@ -640,30 +962,243 @@ export const crearConsumo = async (req, res) => {
         proveedorIdFinal,
         fecha,
         numero_remito?.trim() || null,
-        Number(litros),
-        importe !== "" && importe != null ? Number(importe) : 0,
+        litrosNum,
+        importeNum,
         kilometros !== "" && kilometros != null ? Number(kilometros) : null,
+        pagadoFinal,
         observaciones?.trim() || null,
       ],
     );
 
+    const [[cm]] = await pool.query(
+      "SELECT patente FROM camiones WHERE id = ?",
+      [Number(camion_id)],
+    );
+
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "consumos_combustible",
+      registroId: result.insertId,
+      accion: "CREAR",
+      detalle: [
+        "Carga combustible",
+        cm?.patente ? `Camión ${cm.patente}` : null,
+        `${litrosNum} L`,
+        `$${importeNum}`,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    });
+
     const [[creado]] = await pool.query(
-      `SELECT
-        cc.*,
-        ec.nombre_estacion,
-        c.nombre AS cliente_nombre,
-        COALESCE(c_prov.nombre, p.nombre) AS proveedor_nombre
-       FROM consumos_combustible cc
-       LEFT JOIN estaciones_cliente ec ON ec.id = cc.estacion_cliente_id
-       LEFT JOIN clientes c ON c.id = cc.cliente_id
-       LEFT JOIN proveedores p ON p.id = cc.proveedor_id
-       LEFT JOIN clientes c_prov ON c_prov.id = p.cliente_id
-       WHERE cc.id = ?`,
+      `${SELECT_CONSUMO_BASE} WHERE cc.id = ?`,
       [result.insertId],
     );
     res.status(201).json(creado);
   } catch (err) {
     console.error("[crearConsumo]", err);
     res.status(500).json({ error: err.message || "Error al crear consumo" });
+  }
+};
+
+export const actualizarConsumo = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [[existente]] = await pool.query(
+      "SELECT * FROM consumos_combustible WHERE id = ?",
+      [id],
+    );
+    if (!existente) {
+      return res.status(404).json({ error: "Consumo no encontrado" });
+    }
+
+    const {
+      camion_id,
+      chofer_id,
+      estacion_cliente_id,
+      ubicacion_id,
+      cliente_id,
+      proveedor_id,
+      fecha,
+      numero_remito,
+      litros,
+      importe,
+      kilometros,
+      observaciones,
+    } = req.body;
+
+    const litrosNum =
+      litros !== undefined && litros !== "" ? Number(litros) : existente.litros;
+    if (Number.isNaN(litrosNum) || litrosNum <= 0) {
+      return res
+        .status(400)
+        .json({ error: "Los litros deben ser mayores a 0" });
+    }
+
+    const importeNum =
+      importe !== undefined && importe !== "" && importe != null
+        ? Number(importe)
+        : existente.importe;
+    if (Number.isNaN(importeNum) || importeNum < 0) {
+      return res.status(400).json({ error: "Importe inválido" });
+    }
+
+    const pagadoFinal =
+      req.body?.pagado !== undefined &&
+      req.body?.pagado !== null &&
+      req.body?.pagado !== ""
+        ? Number(req.body.pagado)
+          ? 1
+          : 0
+        : Number(existente.pagado ?? 0);
+
+    const camionIdFinal =
+      camion_id !== undefined ? Number(camion_id) : existente.camion_id;
+    const choferIdFinal =
+      chofer_id !== undefined
+        ? chofer_id
+          ? Number(chofer_id)
+          : null
+        : existente.chofer_id;
+    const estacionIdFinal =
+      estacion_cliente_id !== undefined
+        ? estacion_cliente_id
+          ? Number(estacion_cliente_id)
+          : null
+        : existente.estacion_cliente_id;
+    let ubicacionIdFinal =
+      ubicacion_id !== undefined
+        ? ubicacion_id
+          ? Number(ubicacion_id)
+          : null
+        : existente.ubicacion_id;
+    let clienteIdFinal =
+      cliente_id !== undefined
+        ? cliente_id
+          ? Number(cliente_id)
+          : null
+        : existente.cliente_id;
+    let proveedorIdFinal =
+      proveedor_id !== undefined
+        ? proveedor_id
+          ? Number(proveedor_id)
+          : null
+        : existente.proveedor_id;
+
+    if (estacionIdFinal) {
+      const [[estacion]] = await pool.query(
+        "SELECT id, cliente_id, ubicacion_id FROM estaciones_cliente WHERE id = ?",
+        [estacionIdFinal],
+      );
+      if (estacion) {
+        if (!clienteIdFinal && estacion.cliente_id) {
+          clienteIdFinal = Number(estacion.cliente_id);
+        }
+        if (!ubicacionIdFinal && estacion.ubicacion_id) {
+          ubicacionIdFinal = Number(estacion.ubicacion_id);
+        }
+      }
+    }
+
+    if (!proveedorIdFinal && clienteIdFinal) {
+      const [[provVinculado]] = await pool.query(
+        "SELECT id FROM proveedores WHERE cliente_id = ? LIMIT 1",
+        [clienteIdFinal],
+      );
+      if (provVinculado) {
+        proveedorIdFinal = Number(provVinculado.id);
+      }
+    }
+
+    const fechaFinal = fecha || existente.fecha;
+    const remitoFinal =
+      numero_remito !== undefined
+        ? numero_remito?.trim() || null
+        : existente.numero_remito;
+    const kmFinal =
+      kilometros !== undefined
+        ? kilometros !== "" && kilometros != null
+          ? Number(kilometros)
+          : null
+        : existente.kilometros;
+    const obsFinal =
+      observaciones !== undefined
+        ? observaciones?.trim() || null
+        : existente.observaciones;
+
+    await pool.query(
+      `UPDATE consumos_combustible
+       SET camion_id = ?, chofer_id = ?, estacion_cliente_id = ?, ubicacion_id = ?, cliente_id = ?, proveedor_id = ?, fecha = ?, numero_remito = ?, litros = ?, importe = ?, kilometros = ?, pagado = ?, observaciones = ?
+       WHERE id = ?`,
+      [
+        camionIdFinal,
+        choferIdFinal,
+        estacionIdFinal,
+        ubicacionIdFinal,
+        clienteIdFinal,
+        proveedorIdFinal,
+        fechaFinal,
+        remitoFinal,
+        litrosNum,
+        importeNum,
+        kmFinal,
+        pagadoFinal,
+        obsFinal,
+        Number(id),
+      ],
+    );
+
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "consumos_combustible",
+      registroId: Number(id),
+      accion: "EDITAR",
+      detalle: ["Editar combustible", `${litrosNum} L`, `$${importeNum}`]
+        .filter(Boolean)
+        .join(" · "),
+    });
+
+    const [[actualizado]] = await pool.query(
+      `${SELECT_CONSUMO_BASE} WHERE cc.id = ?`,
+      [Number(id)],
+    );
+    res.json(actualizado);
+  } catch (err) {
+    console.error("[actualizarConsumo]", err);
+    res
+      .status(500)
+      .json({ error: err.message || "Error al actualizar consumo" });
+  }
+};
+
+export const eliminarConsumo = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [[existente]] = await pool.query(
+      "SELECT * FROM consumos_combustible WHERE id = ?",
+      [id],
+    );
+    if (!existente) {
+      return res.status(404).json({ error: "Consumo no encontrado" });
+    }
+
+    await pool.query("DELETE FROM consumos_combustible WHERE id = ?", [
+      Number(id),
+    ]);
+
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "consumos_combustible",
+      registroId: Number(id),
+      accion: "ELIMINAR",
+      detalle: ["Eliminar combustible", `${Number(existente.litros || 0)} L`]
+        .filter(Boolean)
+        .join(" · "),
+    });
+
+    res.json({ ok: true, id: Number(id) });
+  } catch (err) {
+    console.error("[eliminarConsumo]", err);
+    res.status(500).json({ error: err.message || "Error al eliminar consumo" });
   }
 };

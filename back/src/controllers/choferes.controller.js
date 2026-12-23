@@ -1,6 +1,15 @@
 import pool from "../config/db.js";
+import { registrarAuditoria } from "./auth.controller.js";
 
 const TIPOS_NOVEDAD_VALIDOS = new Set(["ADELANTO", "VIATICO", "SUELDO"]);
+
+async function obtenerNombreChofer(id) {
+  const [[row]] = await pool.query(
+    "SELECT TRIM(CONCAT(COALESCE(apellido, ''), ' ', COALESCE(nombre, ''))) AS nombre_completo FROM choferes WHERE id = ?",
+    [id],
+  );
+  return row?.nombre_completo || "Chofer";
+}
 
 export const listarChoferes = async (req, res) => {
   try {
@@ -169,6 +178,18 @@ export const crearChofer = async (req, res) => {
       ],
     );
 
+    const nombreCompleto = [apellido?.trim(), nombre.trim()]
+      .filter(Boolean)
+      .join(", ");
+
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "choferes",
+      registroId: result.insertId,
+      accion: "CREAR",
+      detalle: ["Crear chofer", nombreCompleto].filter(Boolean).join(" · "),
+    });
+
     const [[creado]] = await pool.query("SELECT * FROM choferes WHERE id = ?", [
       result.insertId,
     ]);
@@ -245,6 +266,18 @@ export const actualizarChofer = async (req, res) => {
       return res.status(404).json({ error: "Chofer no encontrado" });
     }
 
+    const nombreCompleto =
+      [apellido?.trim(), nombre?.trim()].filter(Boolean).join(", ") ||
+      (await obtenerNombreChofer(id));
+
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "choferes",
+      registroId: Number(id),
+      accion: "EDITAR",
+      detalle: ["Editar chofer", nombreCompleto].filter(Boolean).join(" · "),
+    });
+
     const [[actualizado]] = await pool.query(
       "SELECT * FROM choferes WHERE id = ?",
       [id],
@@ -263,6 +296,8 @@ export const cambiarEstadoChofer = async (req, res) => {
     const { id } = req.params;
     const valorActivo = req.body.activo ? 1 : 0;
 
+    const nombreCompleto = await obtenerNombreChofer(id);
+
     const [result] = await pool.query(
       "UPDATE choferes SET activo = ? WHERE id = ?",
       [valorActivo, id],
@@ -271,6 +306,20 @@ export const cambiarEstadoChofer = async (req, res) => {
     if (result.affectedRows === 0) {
       return res.status(404).json({ error: "Chofer no encontrado" });
     }
+
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "choferes",
+      registroId: Number(id),
+      accion: "EDITAR",
+      detalle: [
+        "Estado chofer",
+        nombreCompleto,
+        valorActivo ? "Activo" : "Inactivo",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    });
 
     res.json({ id: Number(id), activo: valorActivo });
   } catch (err) {
@@ -296,6 +345,7 @@ export const crearNovedadChofer = async (req, res) => {
       });
     }
 
+    const nombreCompleto = await obtenerNombreChofer(id);
     const [[chofer]] = await pool.query(
       "SELECT id FROM choferes WHERE id = ?",
       [id],
@@ -331,6 +381,21 @@ export const crearNovedadChofer = async (req, res) => {
       ],
     );
 
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "chofer_novedades",
+      registroId: result.insertId,
+      accion: "CREAR",
+      detalle: [
+        "Novedad chofer",
+        nombreCompleto,
+        tipoNormalizado,
+        `$${montoNum}`,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    });
+
     const [[nueva]] = await pool.query(
       "SELECT * FROM chofer_novedades WHERE id = ?",
       [result.insertId],
@@ -355,6 +420,7 @@ export const crearLicenciaChofer = async (req, res) => {
         .json({ error: "Completá la fecha de inicio y el diagnóstico" });
     }
 
+    const nombreCompleto = await obtenerNombreChofer(id);
     const [[chofer]] = await pool.query(
       "SELECT id FROM choferes WHERE id = ?",
       [id],
@@ -375,6 +441,16 @@ export const crearLicenciaChofer = async (req, res) => {
       `,
       [Number(id), fecha_inicio, fecha_fin || null, String(diagnostico).trim()],
     );
+
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "chofer_licencias",
+      registroId: result.insertId,
+      accion: "CREAR",
+      detalle: ["Licencia chofer", nombreCompleto, String(diagnostico).trim()]
+        .filter(Boolean)
+        .join(" · "),
+    });
 
     const [[creada]] = await pool.query(
       "SELECT * FROM chofer_licencias WHERE id = ?",

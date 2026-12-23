@@ -39,7 +39,7 @@ export async function registrarAuditoria(
         (usuario_id, tabla_afectada, registro_id, accion, detalle)
        VALUES (?, ?, ?, ?, ?)`,
       [
-        usuarioId ?? null,
+        usuarioId != null ? Number(usuarioId) : null,
         String(tabla).slice(0, 60),
         Number(registroId),
         String(accion).toUpperCase(),
@@ -280,11 +280,16 @@ export const listarAuditoria = async (req, res) => {
       ? `WHERE ${condiciones.join(" AND ")}`
       : "";
 
+    const usuarioSesionId = req.user?.id ? Number(req.user.id) : null;
+    const usuarioSesionNombre = req.user?.nombre || req.user?.usuario || null;
+    const usuarioSesionLogin = req.user?.usuario || null;
+
     const [rows] = await pool.query(
       `SELECT
          a.id,
-         a.usuario_id,
-         u.nombre AS usuario_nombre,
+         COALESCE(a.usuario_id, ?) AS usuario_id,
+         COALESCE(u.nombre, u.usuario, ?) AS usuario_nombre,
+         COALESCE(u.usuario, ?) AS usuario_login,
          a.tabla_afectada,
          a.registro_id,
          a.accion,
@@ -292,11 +297,18 @@ export const listarAuditoria = async (req, res) => {
          DATE_FORMAT(CONVERT_TZ(a.created_at, '+00:00', '-03:00'), '%Y-%m-%d %H:%i:%s') AS created_at_ar,
          a.created_at
        FROM auditoria_logs a
-       LEFT JOIN usuarios u ON u.id = a.usuario_id
+       LEFT JOIN usuarios u ON u.id = COALESCE(a.usuario_id, ?)
        ${whereSql}
        ORDER BY a.created_at DESC, a.id DESC
        LIMIT ?`,
-      [...params, limiteSeguro],
+      [
+        usuarioSesionId,
+        usuarioSesionNombre,
+        usuarioSesionLogin,
+        usuarioSesionId,
+        ...params,
+        limiteSeguro,
+      ],
     );
 
     const enriquecidas = rows.map((r) => {

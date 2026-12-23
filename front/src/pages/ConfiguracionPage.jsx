@@ -125,7 +125,28 @@ function limpiarDetalle(detalle) {
     .trim();
 }
 
-function resolverUsuarioIdLog(log) {
+function leerUsuarioSesionStorage() {
+  try {
+    for (const key of ["usuario", "user", "auth_usuario", "ruta_uno_usuario"]) {
+      const raw = localStorage.getItem(key) || sessionStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      const u = parsed?.usuario || parsed;
+      if (u && (u.nombre || u.usuario || u.id != null)) {
+        return {
+          id: u.id != null ? Number(u.id) : null,
+          nombre: String(u.nombre || u.usuario || "").trim(),
+          usuario: String(u.usuario || "").trim(),
+        };
+      }
+    }
+  } catch {
+    // ignorar errores de parseo
+  }
+  return null;
+}
+
+function resolverUsuarioIdLog(log, sesionUsuario) {
   const rawId =
     log?.usuario_id ??
     log?.usuarioId ??
@@ -133,9 +154,18 @@ function resolverUsuarioIdLog(log) {
     log?.creado_por_id ??
     log?.id_usuario ??
     (typeof log?.usuario === "object" ? log?.usuario?.id : null);
-  if (rawId === null || rawId === undefined || rawId === "") return null;
-  const num = Number(rawId);
-  return Number.isNaN(num) ? null : num;
+  if (rawId !== null && rawId !== undefined && rawId !== "") {
+    const num = Number(rawId);
+    if (!Number.isNaN(num)) return num;
+  }
+  return sesionUsuario?.id ?? null;
+}
+
+function esEtiquetaSistema(valor) {
+  const low = String(valor || "")
+    .trim()
+    .toLowerCase();
+  return !low || low === "sistema" || low === "system" || low === "null";
 }
 
 function resolverNombreUsuarioLog(
@@ -143,8 +173,10 @@ function resolverNombreUsuarioLog(
   mapaUsuariosPorId,
   mapaUsuariosPorLogin,
   mapaUsuariosPorNombre,
+  sesionUsuario,
+  usuariosActivos,
 ) {
-  const uid = resolverUsuarioIdLog(log);
+  const uid = resolverUsuarioIdLog(log, sesionUsuario);
   if (uid != null && mapaUsuariosPorId.has(uid)) {
     return mapaUsuariosPorId.get(uid);
   }
@@ -154,6 +186,7 @@ function resolverNombreUsuarioLog(
     log?.username,
     log?.usuario_usuario,
     log?.login,
+    sesionUsuario?.usuario,
     typeof log?.usuario === "string" ? log.usuario : "",
   ]
     .map((v) =>
@@ -161,7 +194,7 @@ function resolverNombreUsuarioLog(
         .trim()
         .toLowerCase(),
     )
-    .filter(Boolean);
+    .filter((v) => !esEtiquetaSistema(v));
 
   for (const login of candidatosLogin) {
     if (mapaUsuariosPorLogin.has(login)) {
@@ -180,28 +213,36 @@ function resolverNombreUsuarioLog(
     typeof log?.usuario === "string" ? log.usuario : "",
   ]
     .map((v) => String(v || "").trim())
-    .filter(Boolean);
+    .filter((v) => !esEtiquetaSistema(v));
 
   for (const cand of candidatosNombre) {
     const low = cand.toLowerCase();
     if (mapaUsuariosPorNombre.has(low)) {
       return mapaUsuariosPorNombre.get(low);
     }
-    if (low !== "sistema" && low !== "system" && low !== "null") {
-      return cand;
-    }
+    return cand;
   }
 
-  // Último recurso: si el backend no mandó usuario_id ni nombre pero sí un usuario activo único
-  if (mapaUsuariosPorId.size === 1) {
-    return Array.from(mapaUsuariosPorId.values())[0];
+  if (sesionUsuario?.nombre && !esEtiquetaSistema(sesionUsuario.nombre)) {
+    return sesionUsuario.nombre;
   }
 
-  return "Sistema";
+  if (usuariosActivos.length === 1) {
+    return String(
+      usuariosActivos[0].nombre || usuariosActivos[0].usuario,
+    ).trim();
+  }
+
+  return Array.from(mapaUsuariosPorId.values())[0] || "Usuario";
 }
 
 export default function ConfiguracionPage() {
   const [tab, setTab] = useState("usuarios"); // "usuarios" | "ubicaciones" | "movimientos"
+
+  // Usuario en sesión (desde /auth/me o storage)
+  const [sesionUsuario, setSesionUsuario] = useState(() =>
+    leerUsuarioSesionStorage(),
+  );
 
   // Usuarios
   const [usuarios, setUsuarios] = useState([]);
@@ -236,6 +277,22 @@ export default function ConfiguracionPage() {
     titulo: "",
     tipoEntidad: null,
   });
+
+  const cargarSesionActual = async () => {
+    try {
+      const data = await apiRequest("/auth/me");
+      const u = data?.usuario || data;
+      if (u && (u.nombre || u.usuario || u.id != null)) {
+        setSesionUsuario({
+          id: u.id != null ? Number(u.id) : null,
+          nombre: String(u.nombre || u.usuario || "").trim(),
+          usuario: String(u.usuario || "").trim(),
+        });
+      }
+    } catch {
+      // mantener sesión de storage si existe
+    }
+  };
 
   const cargarUsuarios = async () => {
     setLoadingUsuarios(true);
@@ -279,12 +336,14 @@ export default function ConfiguracionPage() {
   };
 
   useEffect(() => {
+    cargarSesionActual();
     cargarUsuarios();
     cargarUbicacionesYEstaciones();
   }, []);
 
   useEffect(() => {
     if (tab === "movimientos") {
+      cargarSesionActual();
       cargarUsuarios();
       cargarLogs();
     }
@@ -296,6 +355,11 @@ export default function ConfiguracionPage() {
     );
     return ubicaciones.filter((u) => !idsConCliente.has(Number(u.id)));
   }, [ubicaciones, estaciones]);
+
+  const usuariosActivos = useMemo(
+    () => usuarios.filter((u) => Boolean(u.activo)),
+    [usuarios],
+  );
 
   const { mapaUsuariosPorId, mapaUsuariosPorLogin, mapaUsuariosPorNombre } =
     useMemo(() => {
@@ -336,7 +400,7 @@ export default function ConfiguracionPage() {
     const q = busquedaLog.trim().toLowerCase();
     return logs.filter((log) => {
       if (filtroUsuario !== "todos") {
-        const uid = resolverUsuarioIdLog(log);
+        const uid = resolverUsuarioIdLog(log, sesionUsuario);
         if (uid == null || String(uid) !== filtroUsuario) return false;
       }
 
@@ -352,6 +416,8 @@ export default function ConfiguracionPage() {
           mapaUsuariosPorId,
           mapaUsuariosPorLogin,
           mapaUsuariosPorNombre,
+          sesionUsuario,
+          usuariosActivos,
         );
         const texto = [
           nombreUsr,
@@ -373,6 +439,8 @@ export default function ConfiguracionPage() {
     filtroAccion,
     filtroModulo,
     busquedaLog,
+    sesionUsuario,
+    usuariosActivos,
     mapaUsuariosPorId,
     mapaUsuariosPorLogin,
     mapaUsuariosPorNombre,
@@ -683,6 +751,7 @@ export default function ConfiguracionPage() {
             <button
               type="button"
               onClick={() => {
+                cargarSesionActual();
                 cargarUsuarios();
                 cargarLogs();
               }}
@@ -809,6 +878,8 @@ export default function ConfiguracionPage() {
                       mapaUsuariosPorId,
                       mapaUsuariosPorLogin,
                       mapaUsuariosPorNombre,
+                      sesionUsuario,
+                      usuariosActivos,
                     );
                     const moduloTexto = etiquetaModulo(resolverModuloLog(log));
                     const detalleTexto = limpiarDetalle(

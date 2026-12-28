@@ -446,6 +446,11 @@ export default function ConfiguracionPage() {
     mapaUsuariosPorNombre,
   ]);
 
+  const ubicacionModalInicial = useMemo(() => {
+    if (ubicacionEditando) return ubicacionEditando;
+    return { es_eventual: 0 };
+  }, [ubicacionEditando]);
+
   const abrirNuevoUsuario = () => {
     setUsuarioEditando(null);
     setFormUsuario(EMPTY_USUARIO);
@@ -1024,7 +1029,9 @@ export default function ConfiguracionPage() {
         key={ubicacionEditando?.id || "nueva-ubicacion-config"}
         open={modalUbicacionOpen}
         onClose={() => setModalUbicacionOpen(false)}
-        ubicacionInicial={ubicacionEditando}
+        ubicacionInicial={ubicacionModalInicial}
+        esEventualInicial={ubicacionEditando ? undefined : 0}
+        forzarEsEventual={!ubicacionEditando}
         onSaved={() => {
           cargarUbicacionesYEstaciones();
         }}

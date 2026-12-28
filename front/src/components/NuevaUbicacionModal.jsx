@@ -59,6 +59,7 @@ export default function NuevaUbicacionModal({
   ubicacionInicial = null,
   defaultTipo = "PLANTA_CARGA",
   esEventual = false,
+  forzarEsEventual = false,
   ocultarTipo = false,
   ocultarCategoria = false,
   tituloPersonalizado = "",
@@ -182,9 +183,9 @@ export default function NuevaUbicacionModal({
     const direccionFinal =
       form.direccion.trim() || form.busqueda.split(",")?.[0]?.trim() || null;
 
-    const esEventualFinal = Boolean(
-      esEventual || ubicacionInicial?.es_eventual,
-    );
+    const esEventualFinal = forzarEsEventual
+      ? false
+      : Boolean(esEventual || ubicacionInicial?.es_eventual);
 
     const payload = {
       nombre: form.nombre.trim(),
@@ -192,7 +193,7 @@ export default function NuevaUbicacionModal({
       localidad: form.localidad.trim() || null,
       latitud: form.latitud,
       longitud: form.longitud,
-      ...(!esEdicion ? { es_eventual: esEventualFinal ? 1 : 0 } : {}),
+      es_eventual: esEventualFinal ? 1 : 0,
     };
 
     try {

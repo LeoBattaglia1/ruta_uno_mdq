@@ -1,0 +1,25 @@
+{
+  "name": "Ruta Uno MDQ",
+  "short_name": "Ruta Uno MDQ",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/ruta1mdq.ico",
+      "sizes": "48x48 64x64 128x128 256x256",
+      "type": "image/x-icon"
+    },
+    {
+      "src": "/ruta1mdq-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/ruta1mdq-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

@@ -7,6 +7,13 @@ const ESTADOS_COMPRA_VALIDOS = new Set([
   "PAGADA",
 ]);
 
+function normalizarComputaIva(valor, fallback = 1) {
+  if (valor === undefined || valor === null || valor === "") return fallback;
+  if (valor === false || valor === "false") return 0;
+  if (valor === true || valor === "true") return 1;
+  return Number(valor) ? 1 : 0;
+}
+
 async function obtenerNombreCliente(conn, clienteId) {
   if (!clienteId) return null;
   const [[row]] = await conn.query("SELECT nombre FROM clientes WHERE id = ?", [
@@ -115,6 +122,7 @@ export const crearCobro = async (req, res) => {
     }
 
     const importeNum = Number(importe || 0);
+    const prefacturaIdNum = prefactura_id ? Number(prefactura_id) : null;
 
     await conn.beginTransaction();
 
@@ -124,7 +132,7 @@ export const crearCobro = async (req, res) => {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         Number(cliente_id),
-        prefactura_id || null,
+        prefacturaIdNum,
         fecha,
         tipo_pago,
         numero_comprobante || null,
@@ -138,6 +146,43 @@ export const crearCobro = async (req, res) => {
       await conn.query("UPDATE viajes SET saldado = 1 WHERE id = ?", [
         Number(viaje_id),
       ]);
+    }
+
+    let estadoPrefactura = null;
+    if (prefacturaIdNum) {
+      const [[pf]] = await conn.query(
+        "SELECT id, importe_total FROM prefacturas WHERE id = ?",
+        [prefacturaIdNum],
+      );
+      if (pf) {
+        const [[sumCobros]] = await conn.query(
+          `SELECT COALESCE(SUM(importe), 0) AS total_cobrado
+           FROM cobros_clientes
+           WHERE prefactura_id = ?`,
+          [prefacturaIdNum],
+        );
+        const totalCobrado = Number(sumCobros?.total_cobrado || 0);
+        const totalPf = Number(pf.importe_total || 0);
+        estadoPrefactura =
+          totalPf > 0 && totalCobrado + 0.01 >= totalPf
+            ? "COBRADA"
+            : totalCobrado > 0.01
+              ? "COBRADA_PARCIAL"
+              : "EMITIDA";
+
+        await conn.query(
+          "UPDATE prefacturas SET estado = ?, estado_cobro = ? WHERE id = ?",
+          [
+            estadoPrefactura,
+            estadoPrefactura === "COBRADA"
+              ? "COBRADA"
+              : estadoPrefactura === "COBRADA_PARCIAL"
+                ? "PARCIAL"
+                : "PENDIENTE",
+            prefacturaIdNum,
+          ],
+        );
+      }
     }
 
     const clienteNombre = await obtenerNombreCliente(conn, Number(cliente_id));
@@ -155,6 +200,8 @@ export const crearCobro = async (req, res) => {
     await conn.commit();
     res.status(201).json({
       id: result.insertId,
+      prefactura_id: prefacturaIdNum,
+      prefactura_estado: estadoPrefactura,
       viaje_id: viaje_id ? Number(viaje_id) : null,
       saldado: Boolean(viaje_id),
     });
@@ -204,6 +251,7 @@ export const crearCompraGasto = async (req, res) => {
     iva_monto,
     importe_total,
     estado_pago,
+    computa_iva,
   } = req.body;
 
   if (!fecha || !concepto?.trim()) {
@@ -212,14 +260,29 @@ export const crearCompraGasto = async (req, res) => {
     });
   }
 
-  const neto = Number(importe_neto ?? importe_total ?? 0) || 0;
-  const iva = Number(iva_monto ?? 0) || 0;
+  const computaIvaFinal = normalizarComputaIva(computa_iva, 1);
   const total =
     importe_total !== undefined &&
     importe_total !== null &&
     importe_total !== ""
       ? Number(importe_total) || 0
-      : Number((neto + iva).toFixed(2));
+      : Number(
+          (
+            (Number(importe_neto ?? 0) || 0) + (Number(iva_monto ?? 0) || 0)
+          ).toFixed(2),
+        );
+
+  const iva =
+    computaIvaFinal === 0
+      ? 0
+      : iva_monto !== undefined && iva_monto !== null && iva_monto !== ""
+        ? Number(iva_monto) || 0
+        : Number((total - total / 1.21).toFixed(2));
+
+  const neto =
+    importe_neto !== undefined && importe_neto !== null && importe_neto !== ""
+      ? Number(importe_neto) || 0
+      : Number((total - iva).toFixed(2));
 
   const estadoFinal = ESTADOS_COMPRA_VALIDOS.has(
     String(estado_pago || "").toUpperCase(),
@@ -229,8 +292,8 @@ export const crearCompraGasto = async (req, res) => {
 
   const [result] = await pool.query(
     `INSERT INTO compras_gastos
-     (proveedor_id, camion_id, fecha, tipo_comprobante, numero_comprobante, concepto, importe_neto, iva_monto, importe_total, estado_pago)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     (proveedor_id, camion_id, fecha, tipo_comprobante, numero_comprobante, concepto, importe_neto, iva_monto, importe_total, estado_pago, computa_iva)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       proveedor_id ? Number(proveedor_id) : null,
       camion_id ? Number(camion_id) : null,
@@ -242,6 +305,7 @@ export const crearCompraGasto = async (req, res) => {
       iva,
       total,
       estadoFinal,
+      computaIvaFinal,
     ],
   );
 
@@ -347,12 +411,16 @@ export const listarOrdenesPago = async (_req, res) => {
       opi.*,
       s.tipo AS service_tipo,
       s.detalle AS service_detalle,
-      s.costo AS service_costo,
+      s.importe_total AS service_importe_total,
+      s.importe_neto AS service_importe_neto,
+      s.iva_monto AS service_iva_monto,
+      s.computa_iva AS service_computa_iva,
       s.camion_id,
       cm.patente AS camion_patente,
       cm.marca_modelo AS camion_marca_modelo,
       cg.concepto AS compra_concepto,
-      cg.tipo_comprobante AS compra_tipo_comprobante
+      cg.tipo_comprobante AS compra_tipo_comprobante,
+      cg.computa_iva AS compra_computa_iva
     FROM orden_pago_items opi
     LEFT JOIN services s ON s.id = opi.service_id
     LEFT JOIN camiones cm ON cm.id = s.camion_id
@@ -439,7 +507,7 @@ export const crearOrdenPago = async (req, res) => {
 async function intentarActualizarEstadoService(conn, serviceId) {
   try {
     const [[srv]] = await conn.query(
-      "SELECT id, costo FROM services WHERE id = ?",
+      "SELECT id, importe_total FROM services WHERE id = ?",
       [serviceId],
     );
     if (!srv) return;
@@ -450,11 +518,11 @@ async function intentarActualizarEstadoService(conn, serviceId) {
       [serviceId],
     );
     const totalPagado = Number(pagos?.total_pagado || 0);
-    const costo = Number(srv.costo || 0);
+    const importeTotal = Number(srv.importe_total || 0);
     const estado =
       totalPagado <= 0.01
         ? "PENDIENTE"
-        : totalPagado + 0.01 >= costo
+        : totalPagado + 0.01 >= importeTotal
           ? "PAGADO"
           : "PARCIAL";
 
@@ -477,6 +545,10 @@ export const registrarOrdenPagoCompleta = async (req, res) => {
       metodo_pago = "TRANSFERENCIA",
       numero_referencia,
       importe_total,
+      importe_neto,
+      iva_monto,
+      computa_iva,
+      tipo_iva,
       observaciones,
       items = [],
       crear_compra_administrativa = false,
@@ -516,6 +588,54 @@ export const registrarOrdenPagoCompleta = async (req, res) => {
         Number(it.importe_abonado || 0) > 0,
     );
 
+    const esCompraAdmin =
+      itemsValidos.length === 0 && (crear_compra_administrativa || !provIdNum);
+
+    const tipoIvaNormalizado = String(tipo_iva || "").toUpperCase();
+    const computaIvaFinal =
+      tipoIvaNormalizado === "SIN_IVA"
+        ? 0
+        : tipoIvaNormalizado === "INCLUIDO_21" ||
+            tipoIvaNormalizado === "ADICIONAL_21"
+          ? 1
+          : normalizarComputaIva(computa_iva, 1);
+
+    const totalRedondeado = Number(totalNum.toFixed(2));
+    let netoFinal = totalRedondeado;
+    let ivaFinal = 0;
+    let totalFinalOrden = totalRedondeado;
+
+    if (esCompraAdmin) {
+      if (computaIvaFinal === 1) {
+        if (tipoIvaNormalizado === "ADICIONAL_21") {
+          const baseNeto =
+            importe_neto !== undefined &&
+            importe_neto !== null &&
+            importe_neto !== ""
+              ? Number(Number(importe_neto).toFixed(2))
+              : Number((totalRedondeado / 1.21).toFixed(2));
+          ivaFinal =
+            iva_monto !== undefined && iva_monto !== null && iva_monto !== ""
+              ? Number(Number(iva_monto).toFixed(2))
+              : Number((baseNeto * 0.21).toFixed(2));
+          netoFinal = baseNeto;
+          totalFinalOrden = Number((netoFinal + ivaFinal).toFixed(2));
+        } else {
+          netoFinal =
+            importe_neto !== undefined &&
+            importe_neto !== null &&
+            importe_neto !== ""
+              ? Number(Number(importe_neto).toFixed(2))
+              : Number((totalRedondeado / 1.21).toFixed(2));
+          ivaFinal =
+            iva_monto !== undefined && iva_monto !== null && iva_monto !== ""
+              ? Number(Number(iva_monto).toFixed(2))
+              : Number((totalRedondeado - netoFinal).toFixed(2));
+          totalFinalOrden = totalRedondeado;
+        }
+      }
+    }
+
     await conn.beginTransaction();
 
     for (const item of itemsValidos) {
@@ -527,7 +647,7 @@ export const registrarOrdenPagoCompleta = async (req, res) => {
 
       if (serviceId) {
         const [[srv]] = await conn.query(
-          "SELECT id, costo FROM services WHERE id = ? FOR UPDATE",
+          "SELECT id, importe_total FROM services WHERE id = ? FOR UPDATE",
           [serviceId],
         );
         if (!srv) {
@@ -544,7 +664,7 @@ export const registrarOrdenPagoCompleta = async (req, res) => {
         );
         const saldoSrv = Number(
           (
-            Number(srv.costo || 0) - Number(pagosSrv?.total_pagado || 0)
+            Number(srv.importe_total || 0) - Number(pagosSrv?.total_pagado || 0)
           ).toFixed(2),
         );
         if (abonado > saldoSrv + 0.01) {
@@ -597,7 +717,7 @@ export const registrarOrdenPagoCompleta = async (req, res) => {
         fecha,
         metodo_pago,
         numero_referencia?.trim() || null,
-        Number(totalNum.toFixed(2)),
+        totalFinalOrden,
         observaciones?.trim() || null,
       ],
     );
@@ -649,7 +769,7 @@ export const registrarOrdenPagoCompleta = async (req, res) => {
           await intentarActualizarEstadoService(conn, serviceId);
         }
       }
-    } else if (crear_compra_administrativa || !provIdNum) {
+    } else if (esCompraAdmin) {
       const conceptoFinal =
         concepto_compra?.trim() ||
         observaciones?.trim() ||
@@ -657,22 +777,24 @@ export const registrarOrdenPagoCompleta = async (req, res) => {
 
       const [resCompra] = await conn.query(
         `INSERT INTO compras_gastos
-         (proveedor_id, camion_id, fecha, tipo_comprobante, numero_comprobante, concepto, importe_neto, iva_monto, importe_total, estado_pago)
-         VALUES (?, NULL, ?, 'GASTO_ADMIN', ?, ?, ?, 0.00, ?, 'PAGADA')`,
+         (proveedor_id, camion_id, fecha, tipo_comprobante, numero_comprobante, concepto, importe_neto, iva_monto, importe_total, estado_pago, computa_iva)
+         VALUES (?, NULL, ?, 'GASTO_ADMIN', ?, ?, ?, ?, ?, 'PAGADA', ?)`,
         [
           provIdNum,
           fecha,
           numero_referencia?.trim() || null,
           conceptoFinal,
-          Number(totalNum.toFixed(2)),
-          Number(totalNum.toFixed(2)),
+          netoFinal,
+          ivaFinal,
+          totalFinalOrden,
+          computaIvaFinal,
         ],
       );
 
       await conn.query(
         `INSERT INTO orden_pago_items (orden_pago_id, compra_gasto_id, service_id, importe_abonado)
          VALUES (?, ?, NULL, ?)`,
-        [ordenPagoId, resCompra.insertId, Number(totalNum.toFixed(2))],
+        [ordenPagoId, resCompra.insertId, totalFinalOrden],
       );
     }
 
@@ -696,7 +818,7 @@ export const registrarOrdenPagoCompleta = async (req, res) => {
         proveedorNombre,
         nroOrdenFinal,
         metodo_pago,
-        `$${Number(totalNum.toFixed(2))}`,
+        `$${totalFinalOrden}`,
         itemsValidos.length > 0
           ? `${itemsValidos.length} comprobante(s)`
           : concepto_compra?.trim() || null,
@@ -711,7 +833,9 @@ export const registrarOrdenPagoCompleta = async (req, res) => {
       ok: true,
       id: ordenPagoId,
       numero_orden: nroOrdenFinal,
-      importe_total: Number(totalNum.toFixed(2)),
+      importe_neto: netoFinal,
+      iva_monto: ivaFinal,
+      importe_total: totalFinalOrden,
     });
   } catch (err) {
     await conn.rollback();
@@ -730,8 +854,6 @@ export const saldarCuentaCliente = async (req, res) => {
     const clienteId = Number(req.params.id || req.body.cliente_id);
     const {
       fecha_cierre,
-      periodo_desde,
-      periodo_hasta,
       viaje_ids,
       consumo_ids,
       tipo_pago = "COMPENSACION_GASOIL",
@@ -739,7 +861,9 @@ export const saldarCuentaCliente = async (req, res) => {
     } = req.body;
 
     const fechaCierreFinal =
-      fecha_cierre || periodo_hasta || new Date().toISOString().slice(0, 10);
+      fecha_cierre ||
+      req.body.periodo_hasta ||
+      new Date().toISOString().slice(0, 10);
 
     if (!clienteId || !fechaCierreFinal) {
       conn.release();
@@ -765,13 +889,16 @@ export const saldarCuentaCliente = async (req, res) => {
       const ph = ids.map(() => "?").join(",");
       const [rows] = await conn.query(
         `
-        SELECT v.id, COALESCE(v.importe_estimado, 0) AS importe
+        SELECT
+          v.id,
+          COALESCE(SUM(COALESCE(p.importe_total, pv.importe, 0)), 0) AS importe
         FROM viajes v
         LEFT JOIN prefactura_viajes pv ON pv.viaje_id = v.id
+        LEFT JOIN prefacturas p ON p.id = pv.prefactura_id
         WHERE v.cliente_id = ?
           AND COALESCE(v.saldado, 0) = 0
-          AND pv.id IS NULL
           AND v.id IN (${ph})
+        GROUP BY v.id
         `,
         [clienteId, ...ids],
       );
@@ -779,13 +906,16 @@ export const saldarCuentaCliente = async (req, res) => {
     } else {
       const [rows] = await conn.query(
         `
-        SELECT v.id, COALESCE(v.importe_estimado, 0) AS importe
+        SELECT
+          v.id,
+          COALESCE(SUM(COALESCE(p.importe_total, pv.importe, 0)), 0) AS importe
         FROM viajes v
         LEFT JOIN prefactura_viajes pv ON pv.viaje_id = v.id
+        LEFT JOIN prefacturas p ON p.id = pv.prefactura_id
         WHERE v.cliente_id = ?
           AND COALESCE(v.saldado, 0) = 0
-          AND pv.id IS NULL
           AND v.fecha_inicio_viaje <= ?
+        GROUP BY v.id
         `,
         [clienteId, fechaCierreFinal],
       );
@@ -843,53 +973,58 @@ export const saldarCuentaCliente = async (req, res) => {
         .toFixed(2),
     );
     const saldoNeto = Number((totalViajes - totalCargas).toFixed(2));
-    const importePrefactura = Math.max(0, saldoNeto);
+    const importeCobro = Math.max(0, saldoNeto);
 
-    const [resPf] = await conn.query(
-      `
-      INSERT INTO prefacturas (
-        cliente_id,
-        fecha_emision,
-        periodo_desde,
-        periodo_hasta,
-        importe_neto,
-        iva_monto,
-        importe_total,
-        estado,
-        observaciones
-      ) VALUES (?, ?, ?, ?, ?, 0.00, ?, 'COBRADA', ?)
-      `,
-      [
-        clienteId,
-        fechaCierreFinal,
-        periodo_desde || null,
-        fechaCierreFinal,
-        importePrefactura,
-        importePrefactura,
-        observaciones || `Saldado al ${fechaCierreFinal}`,
-      ],
-    );
-    const prefacturaId = resPf.insertId;
+    // 1. Marcar viajes como saldados y pasar sus prefacturas asociadas a COBRADA / COBRADO
+    let prefacturaIdsActualizadas = [];
+    if (viajesPendientes.length > 0) {
+      const viajeIdsNum = viajesPendientes.map((v) => Number(v.id));
+      const phViajes = viajeIdsNum.map(() => "?").join(",");
 
-    for (const v of viajesPendientes) {
-      await conn.query(
-        `INSERT INTO prefactura_viajes (prefactura_id, viaje_id, importe) VALUES (?, ?, ?)`,
-        [prefacturaId, v.id, Number(v.importe || 0)],
+      const [pfLinks] = await conn.query(
+        `SELECT DISTINCT prefactura_id
+         FROM prefactura_viajes
+         WHERE viaje_id IN (${phViajes}) AND prefactura_id IS NOT NULL`,
+        viajeIdsNum,
       );
-      await conn.query("UPDATE viajes SET saldado = 1 WHERE id = ?", [v.id]);
+      prefacturaIdsActualizadas = pfLinks
+        .map((r) => Number(r.prefactura_id))
+        .filter(Boolean);
+
+      await conn.query(
+        `UPDATE viajes SET saldado = 1 WHERE id IN (${phViajes})`,
+        viajeIdsNum,
+      );
+
+      if (prefacturaIdsActualizadas.length > 0) {
+        const phPf = prefacturaIdsActualizadas.map(() => "?").join(",");
+        await conn.query(
+          `UPDATE prefacturas
+   SET estado = 'COBRADA', estado_cobro = 'COBRADA'
+   WHERE id IN (${phPf})`,
+          prefacturaIdsActualizadas,
+        );
+      }
     }
 
+    // 2. Marcar consumos/cargas compensados como pagados
     if (consumosPendientes.length > 0) {
       const idsCons = consumosPendientes.map((c) => Number(c.id));
-      const ph = idsCons.map(() => "?").join(",");
+      const phCons = idsCons.map(() => "?").join(",");
       await conn.query(
-        `UPDATE consumos_combustible SET pagado = 1, prefactura_id = ? WHERE id IN (${ph})`,
-        [prefacturaId, ...idsCons],
+        `UPDATE consumos_combustible SET pagado = 1 WHERE id IN (${phCons})`,
+        idsCons,
       );
     }
 
+    // 3. Registrar un único cobro en cobros_clientes por la diferencia (si es > 0)
     let cobroId = null;
-    if (saldoNeto > 0) {
+    const prefacturaRef =
+      prefacturaIdsActualizadas.length === 1
+        ? prefacturaIdsActualizadas[0]
+        : null;
+
+    if (importeCobro > 0) {
       const [resCobro] = await conn.query(
         `
         INSERT INTO cobros_clientes (
@@ -903,11 +1038,12 @@ export const saldarCuentaCliente = async (req, res) => {
         `,
         [
           clienteId,
-          prefacturaId,
+          prefacturaRef,
           fechaCierreFinal,
           tipo_pago,
-          saldoNeto,
-          `Viajes ${totalViajes.toFixed(2)} - Cargas ${totalCargas.toFixed(2)} (Cierre ${fechaCierreFinal})`,
+          importeCobro,
+          observaciones?.trim() ||
+            `Saldado al ${fechaCierreFinal}: Viajes $${totalViajes.toFixed(2)} - Cargas $${totalCargas.toFixed(2)} = $${importeCobro.toFixed(2)}`,
         ],
       );
       cobroId = resCobro.insertId;
@@ -916,18 +1052,19 @@ export const saldarCuentaCliente = async (req, res) => {
     await registrarAuditoria(conn, {
       usuarioId: req.user?.id,
       tabla: "saldado_clientes",
-      registroId: prefacturaId,
+      registroId: cobroId || clienteId,
       accion: "CREAR",
       detalle: [
         "Saldar cuenta",
         cliente.nombre,
         `${viajesPendientes.length} viaje(s)`,
+        `${prefacturaIdsActualizadas.length} prefactura(s) cobrada(s)`,
         consumosPendientes.length > 0
           ? `${consumosPendientes.length} carga(s) gasoil`
           : null,
         `Viajes $${totalViajes}`,
         totalCargas > 0 ? `Cargas $${totalCargas}` : null,
-        `Neto $${saldoNeto}`,
+        `Cobro $${importeCobro}`,
       ]
         .filter(Boolean)
         .join(" · "),
@@ -937,14 +1074,15 @@ export const saldarCuentaCliente = async (req, res) => {
 
     res.status(201).json({
       ok: true,
-      prefactura_id: prefacturaId,
       cobro_id: cobroId,
+      prefacturas_cobradas: prefacturaIdsActualizadas,
       fecha_cierre: fechaCierreFinal,
       viajes_saldados: viajesPendientes.length,
       consumos_pagados: consumosPendientes.length,
       total_viajes: totalViajes,
       total_cargas: totalCargas,
       saldo_neto: saldoNeto,
+      importe_cobrado: importeCobro,
     });
   } catch (err) {
     await conn.rollback();
@@ -1030,11 +1168,7 @@ export const listarSaldadosCliente = async (req, res) => {
 
       const totalViajes = Number(
         viajesLista
-          .reduce(
-            (acc, v) =>
-              acc + Number(v.importe_saldado ?? v.importe_estimado ?? 0),
-            0,
-          )
+          .reduce((acc, v) => acc + Number(v.importe_saldado ?? 0), 0)
           .toFixed(2),
       );
 
@@ -1055,6 +1189,10 @@ export const listarSaldadosCliente = async (req, res) => {
         total_viajes: totalViajes,
         total_cargas: totalCargas,
         saldo_neto: saldoNeto,
+        importe_neto: Number(pf.importe_neto ?? saldoNeto),
+        iva_monto: Number(pf.iva_monto ?? 0),
+        importe_total: Number(pf.importe_total ?? saldoNeto),
+        numero_factura_arca: pf.numero_factura_arca || null,
         estado: pf.estado,
         observaciones: pf.observaciones,
         viajes: viajesLista,

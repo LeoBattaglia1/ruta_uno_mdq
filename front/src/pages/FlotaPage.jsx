@@ -38,6 +38,12 @@ const EMPTY_CAMION = {
   vencimiento_habilitacion: "",
 };
 
+const EMPTY_IVA_CONFIG = {
+  modo: "IVA_21", // "IVA_21" | "IVA_CUSTOM" | "SIN_IVA"
+  customHabilitado: false,
+  ivaPorcentaje: "10.5",
+};
+
 const EMPTY_RENOVAR = {
   tipo: "VTV",
   nueva_fecha: "",
@@ -46,7 +52,246 @@ const EMPTY_RENOVAR = {
   metodo_pago: "TRANSFERENCIA",
   numero_referencia: "",
   observaciones: "",
+  ivaModo: "IVA_21", // "IVA_21" | "IVA_CUSTOM" | "SIN_IVA"
+  ivaCustomHabilitado: false,
+  ivaPorcentaje: "10.5",
 };
+
+function calcularDesgloseIva(
+  importeTotal,
+  modo = "IVA_21",
+  customHabilitado = false,
+  ivaPorcentaje = "10.5",
+) {
+  const total = Number(importeTotal);
+  if (
+    importeTotal === "" ||
+    importeTotal == null ||
+    Number.isNaN(total) ||
+    total <= 0
+  ) {
+    return {
+      computa_iva: modo === "SIN_IVA" ? 0 : 1,
+      alicuota:
+        modo === "SIN_IVA"
+          ? 0
+          : modo === "IVA_CUSTOM"
+            ? Number(ivaPorcentaje) || 0
+            : 21,
+      importe_neto: 0,
+      iva_monto: 0,
+      importe_total: 0,
+    };
+  }
+
+  if (modo === "SIN_IVA") {
+    return {
+      computa_iva: 0,
+      alicuota: 0,
+      importe_neto: Number(total.toFixed(2)),
+      iva_monto: 0,
+      importe_total: Number(total.toFixed(2)),
+    };
+  }
+
+  let alicuota = 21;
+  if (modo === "IVA_CUSTOM") {
+    const pct = Number(ivaPorcentaje);
+    alicuota =
+      customHabilitado && Number.isFinite(pct) && pct >= 0
+        ? Math.min(100, pct)
+        : 0;
+  }
+
+  const ivaMonto =
+    alicuota > 0
+      ? Number((total - total / (1 + alicuota / 100)).toFixed(2))
+      : 0;
+  const importeNeto = Number((total - ivaMonto).toFixed(2));
+
+  return {
+    computa_iva: 1,
+    alicuota,
+    importe_neto: importeNeto,
+    iva_monto: ivaMonto,
+    importe_total: Number(total.toFixed(2)),
+  };
+}
+
+function hidratarIvaDesdeRegistro(registro) {
+  const computa =
+    registro?.computa_iva !== undefined && registro?.computa_iva !== null
+      ? Number(registro.computa_iva)
+      : 1;
+  const total = Number(registro?.importe_total ?? registro?.costo ?? 0);
+  const iva = Number(registro?.iva_monto ?? 0);
+
+  if (computa === 0) {
+    return {
+      modo: "SIN_IVA",
+      customHabilitado: false,
+      ivaPorcentaje: "10.5",
+    };
+  }
+
+  if (total > 0 && iva > 0) {
+    const neto = total - iva;
+    if (neto > 0) {
+      const pctCalculado = Number(((iva / neto) * 100).toFixed(2));
+      if (Math.abs(pctCalculado - 21) > 0.5) {
+        return {
+          modo: "IVA_CUSTOM",
+          customHabilitado: true,
+          ivaPorcentaje: String(pctCalculado),
+        };
+      }
+    }
+  }
+
+  return { ...EMPTY_IVA_CONFIG };
+}
+
+function SelectorTresRadiosIva({
+  namePrefix,
+  importeTotal,
+  modo,
+  customHabilitado,
+  ivaPorcentaje,
+  onChange,
+  label = "IVA",
+}) {
+  const desglose = useMemo(
+    () =>
+      calcularDesgloseIva(importeTotal, modo, customHabilitado, ivaPorcentaje),
+    [importeTotal, modo, customHabilitado, ivaPorcentaje],
+  );
+
+  const fmt = (n) =>
+    Number(n || 0).toLocaleString("es-AR", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-slate-50/90 p-3 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+          {label}
+        </span>
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600 font-mono">
+          <span>
+            Neto:{" "}
+            <strong className="text-slate-900">
+              ${fmt(desglose.importe_neto)}
+            </strong>
+          </span>
+          <span>
+            IVA ({desglose.alicuota}%):{" "}
+            <strong className="text-slate-900">
+              ${fmt(desglose.iva_monto)}
+            </strong>
+          </span>
+          <span>
+            Total:{" "}
+            <strong className="text-slate-900">
+              ${fmt(desglose.importe_total)}
+            </strong>
+          </span>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-4 text-xs text-slate-800">
+        <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium">
+          <input
+            type="radio"
+            name={`${namePrefix}_iva`}
+            checked={modo === "IVA_21"}
+            onChange={() =>
+              onChange({
+                modo: "IVA_21",
+                customHabilitado: false,
+                ivaPorcentaje,
+              })
+            }
+          />
+          <span>Incluye IVA 21%</span>
+        </label>
+
+        <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium">
+          <input
+            type="radio"
+            name={`${namePrefix}_iva`}
+            checked={modo === "IVA_CUSTOM"}
+            onChange={() =>
+              onChange({
+                modo: "IVA_CUSTOM",
+                customHabilitado: true,
+                ivaPorcentaje: ivaPorcentaje || "10.5",
+              })
+            }
+          />
+          <span>Incluye otro IVA</span>
+        </label>
+
+        <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium">
+          <input
+            type="radio"
+            name={`${namePrefix}_iva`}
+            checked={modo === "SIN_IVA"}
+            onChange={() =>
+              onChange({
+                modo: "SIN_IVA",
+                customHabilitado: false,
+                ivaPorcentaje,
+              })
+            }
+          />
+          <span>Sin IVA</span>
+        </label>
+      </div>
+
+      {modo === "IVA_CUSTOM" && (
+        <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-slate-200/80">
+          <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(customHabilitado)}
+              onChange={(e) =>
+                onChange({
+                  modo: "IVA_CUSTOM",
+                  customHabilitado: e.target.checked,
+                  ivaPorcentaje,
+                })
+              }
+            />
+            <span>Ingresar alícuota (%)</span>
+          </label>
+
+          <div className="inline-flex items-center gap-1.5">
+            <input
+              type="number"
+              step="0.1"
+              min="0"
+              max="100"
+              disabled={!customHabilitado}
+              value={ivaPorcentaje}
+              onChange={(e) =>
+                onChange({
+                  modo: "IVA_CUSTOM",
+                  customHabilitado,
+                  ivaPorcentaje: e.target.value,
+                })
+              }
+              placeholder="10.5"
+              className="w-24 px-2.5 py-1.5 rounded-xl bg-white border border-slate-300 font-mono text-[16px] sm:text-xs disabled:bg-slate-100 disabled:text-slate-400"
+            />
+            <span className="text-xs font-semibold text-slate-600">%</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function crearFormCombustibleInicial(camionId = "", choferId = "") {
   return {
@@ -78,6 +323,9 @@ function crearFormMantenimientoInicial(tipo = "SERVICE") {
     costo: "",
     detalle: "",
     observaciones: "",
+    ivaModo: "IVA_21",
+    ivaCustomHabilitado: false,
+    ivaPorcentaje: "10.5",
   };
 }
 
@@ -495,6 +743,8 @@ export default function FlotaPage() {
 
     if (registro) {
       const tipoReg = String(registro.tipo || tipo || "SERVICE").toUpperCase();
+      const ivaHidratado = hidratarIvaDesdeRegistro(registro);
+      const montoReg = registro.importe_total ?? registro.costo;
       setServiceEditando(registro);
       setFormService({
         fecha: registro.fecha ? String(registro.fecha).slice(0, 10) : hoyISO(),
@@ -510,9 +760,12 @@ export default function FlotaPage() {
           registro.proximo_service_km != null
             ? String(registro.proximo_service_km)
             : "",
-        costo: registro.costo != null ? String(registro.costo) : "",
+        costo: montoReg != null ? String(montoReg) : "",
         detalle: registro.detalle || "",
         observaciones: registro.observaciones || "",
+        ivaModo: ivaHidratado.modo,
+        ivaCustomHabilitado: ivaHidratado.customHabilitado,
+        ivaPorcentaje: ivaHidratado.ivaPorcentaje,
       });
       setMostrarObservacionService(Boolean(registro.observaciones));
       setVistaServices("form");
@@ -557,15 +810,11 @@ export default function FlotaPage() {
   const abrirModalRenovar = (cm) => {
     setErrorRenovacion("");
     setFormRenovar({
-      tipo: "VTV",
+      ...EMPTY_RENOVAR,
+      fecha_pago: hoyISO(),
       nueva_fecha: cm?.vencimiento_vtv
         ? String(cm.vencimiento_vtv).slice(0, 10)
         : "",
-      fecha_pago: hoyISO(),
-      importe: "",
-      metodo_pago: "TRANSFERENCIA",
-      numero_referencia: "",
-      observaciones: "",
     });
     setMostrarObservacionRenovar(false);
     setModalRenovarOpen(true);
@@ -582,6 +831,13 @@ export default function FlotaPage() {
       const importeNum =
         formRenovar.importe !== "" ? Number(formRenovar.importe) : 0;
 
+      const desglose = calcularDesgloseIva(
+        importeNum,
+        formRenovar.ivaModo,
+        formRenovar.ivaCustomHabilitado,
+        formRenovar.ivaPorcentaje,
+      );
+
       const resp = await apiRequest(
         `/flota/camiones/${camionActivo.id}/renovar-vencimiento`,
         {
@@ -591,6 +847,10 @@ export default function FlotaPage() {
             nueva_fecha: formRenovar.nueva_fecha,
             fecha_pago: formRenovar.fecha_pago || hoyISO(),
             importe: importeNum,
+            importe_neto: desglose.importe_neto,
+            iva_monto: desglose.iva_monto,
+            importe_total: desglose.importe_total,
+            computa_iva: desglose.computa_iva,
             metodo_pago: formRenovar.metodo_pago,
             numero_referencia:
               formRenovar.metodo_pago === "ECHEQ"
@@ -991,6 +1251,14 @@ export default function FlotaPage() {
         ? formService.proveedor_nombre_libre.trim() || null
         : null;
 
+      const totalNum = formService.costo !== "" ? Number(formService.costo) : 0;
+      const desglose = calcularDesgloseIva(
+        totalNum,
+        formService.ivaModo,
+        formService.ivaCustomHabilitado,
+        formService.ivaPorcentaje,
+      );
+
       const payload = {
         camion_id: Number(camionActivo.id),
         proveedor_id:
@@ -1002,7 +1270,10 @@ export default function FlotaPage() {
         tipo: formService.tipo,
         kilometros: kmNum,
         proximo_service_km: proxKmNum,
-        costo: formService.costo !== "" ? Number(formService.costo) : 0,
+        importe_neto: desglose.importe_neto,
+        iva_monto: desglose.iva_monto,
+        importe_total: desglose.importe_total,
+        computa_iva: desglose.computa_iva,
         detalle: formService.detalle.trim(),
         observaciones: mostrarObservacionService
           ? formService.observaciones.trim() || null
@@ -1748,13 +2019,13 @@ export default function FlotaPage() {
                     onChange={(e) =>
                       setFormService({ ...formService, fecha: e.target.value })
                     }
-                    className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                    className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-[16px] sm:text-xs"
                   />
                 </div>
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Costo ($)
+                    Importe total ($)
                   </label>
                   <input
                     type="number"
@@ -1765,7 +2036,7 @@ export default function FlotaPage() {
                     onChange={(e) =>
                       setFormService({ ...formService, costo: e.target.value })
                     }
-                    className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                    className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-[16px] sm:text-xs"
                   />
                 </div>
 
@@ -1795,7 +2066,7 @@ export default function FlotaPage() {
                         }));
                       }
                     }}
-                    className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                    className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-[16px] sm:text-xs"
                   >
                     <option value="">Seleccionar proveedor...</option>
                     {proveedoresServicio.map((p) => (
@@ -1805,6 +2076,25 @@ export default function FlotaPage() {
                     ))}
                     <option value="__OTRO__">Otro proveedor...</option>
                   </select>
+                </div>
+
+                <div className="sm:col-span-3">
+                  <SelectorTresRadiosIva
+                    namePrefix="service"
+                    label="IVA del service / reparación"
+                    importeTotal={formService.costo}
+                    modo={formService.ivaModo}
+                    customHabilitado={formService.ivaCustomHabilitado}
+                    ivaPorcentaje={formService.ivaPorcentaje}
+                    onChange={(next) =>
+                      setFormService((prev) => ({
+                        ...prev,
+                        ivaModo: next.modo,
+                        ivaCustomHabilitado: next.customHabilitado,
+                        ivaPorcentaje: next.ivaPorcentaje,
+                      }))
+                    }
+                  />
                 </div>
 
                 {formService.proveedor_modo === "OTRO" && (
@@ -1822,7 +2112,7 @@ export default function FlotaPage() {
                           proveedor_nombre_libre: e.target.value,
                         })
                       }
-                      className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-amber-300"
+                      className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-amber-300 text-[16px] sm:text-xs"
                     />
                   </div>
                 )}
@@ -1842,7 +2132,7 @@ export default function FlotaPage() {
                             kilometros: e.target.value,
                           })
                         }
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-[16px] sm:text-xs"
                       />
                     </div>
                     <div className="sm:col-span-2">
@@ -1859,7 +2149,7 @@ export default function FlotaPage() {
                             proximo_service_km: e.target.value,
                           })
                         }
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-[16px] sm:text-xs"
                       />
                     </div>
                   </>
@@ -1884,7 +2174,7 @@ export default function FlotaPage() {
                         detalle: e.target.value,
                       })
                     }
-                    className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                    className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-[16px] sm:text-xs"
                   />
                 </div>
 
@@ -1922,7 +2212,7 @@ export default function FlotaPage() {
                             observaciones: e.target.value,
                           })
                         }
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200"
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-[16px] sm:text-xs"
                       />
                     </div>
                   )}
@@ -1991,9 +2281,10 @@ export default function FlotaPage() {
                         : null) ||
                       "Sin proveedor";
 
+                    const montoRaw = s.importe_total ?? s.costo;
                     const costoValor =
-                      s.costo != null && s.costo !== ""
-                        ? formatearMoneda(s.costo)
+                      montoRaw != null && montoRaw !== ""
+                        ? formatearMoneda(montoRaw)
                         : null;
 
                     return (
@@ -2161,7 +2452,7 @@ export default function FlotaPage() {
                         nueva_fecha: campo ? String(campo).slice(0, 10) : "",
                       }));
                     }}
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white font-semibold"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white font-semibold text-[16px] sm:text-sm"
                   >
                     <option value="VTV">VTV</option>
                     <option value="SEGURO">Seguro</option>
@@ -2183,7 +2474,7 @@ export default function FlotaPage() {
                         nueva_fecha: e.target.value,
                       }))
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
                   />
                 </div>
               </div>
@@ -2205,7 +2496,7 @@ export default function FlotaPage() {
                         importe: e.target.value,
                       }))
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
                   />
                 </div>
 
@@ -2222,10 +2513,27 @@ export default function FlotaPage() {
                         fecha_pago: e.target.value,
                       }))
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
                   />
                 </div>
               </div>
+
+              <SelectorTresRadiosIva
+                namePrefix="renovar"
+                label="IVA de la renovación"
+                importeTotal={formRenovar.importe}
+                modo={formRenovar.ivaModo}
+                customHabilitado={formRenovar.ivaCustomHabilitado}
+                ivaPorcentaje={formRenovar.ivaPorcentaje}
+                onChange={(next) =>
+                  setFormRenovar((prev) => ({
+                    ...prev,
+                    ivaModo: next.modo,
+                    ivaCustomHabilitado: next.customHabilitado,
+                    ivaPorcentaje: next.ivaPorcentaje,
+                  }))
+                }
+              />
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -2244,7 +2552,7 @@ export default function FlotaPage() {
                             : "",
                       }))
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white text-[16px] sm:text-sm"
                   >
                     <option value="TRANSFERENCIA">TRANSFERENCIA</option>
                     <option value="ECHEQ">ECHEQ</option>
@@ -2267,7 +2575,7 @@ export default function FlotaPage() {
                           numero_referencia: e.target.value,
                         }))
                       }
-                      className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                      className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
                     />
                   </div>
                 )}
@@ -2308,7 +2616,7 @@ export default function FlotaPage() {
                           observaciones: e.target.value,
                         }))
                       }
-                      className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                      className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
                     />
                   </div>
                 )}
@@ -2336,7 +2644,7 @@ export default function FlotaPage() {
         </div>
       )}
 
-      {/* Modal Registrar / Editar carga combustible */}
+      {/* Modal Registrar / Editar carga combustible (IVA 21% implícito, sin selector) */}
       {modalCombustibleOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
@@ -2380,7 +2688,7 @@ export default function FlotaPage() {
                     onChange={(e) =>
                       handleSeleccionarCamionCombustible(e.target.value)
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white font-semibold"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white font-semibold text-[16px] sm:text-sm"
                   >
                     <option value="">Seleccionar camión...</option>
                     {camionesActivos.map((cm) => (
@@ -2404,7 +2712,7 @@ export default function FlotaPage() {
                         chofer_id: e.target.value,
                       })
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white text-[16px] sm:text-sm"
                   >
                     <option value="">Sin chofer...</option>
                     {choferes.map((ch) => (
@@ -2427,7 +2735,7 @@ export default function FlotaPage() {
                     onChange={(e) =>
                       handleSeleccionarClienteCombustible(e.target.value)
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white disabled:bg-slate-100 disabled:text-slate-400 text-[16px] sm:text-sm"
                   >
                     <option value="">Seleccionar cliente...</option>
                     {clientes.map((cl) => (
@@ -2452,7 +2760,7 @@ export default function FlotaPage() {
                     onChange={(e) =>
                       handleSeleccionarEstacionCombustible(e.target.value)
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white text-[16px] sm:text-sm"
                   >
                     <option value="">Seleccionar estación...</option>
                     {estacionesDisponiblesCombustible.map((est) => (
@@ -2483,7 +2791,7 @@ export default function FlotaPage() {
                         fecha: e.target.value,
                       })
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
                   />
                 </div>
 
@@ -2503,7 +2811,7 @@ export default function FlotaPage() {
                         litros: e.target.value,
                       })
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
                   />
                 </div>
 
@@ -2524,7 +2832,7 @@ export default function FlotaPage() {
                         importe: e.target.value,
                       })
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
                   />
                 </div>
 
@@ -2541,7 +2849,7 @@ export default function FlotaPage() {
                         kilometros: e.target.value,
                       })
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
                   />
                 </div>
               </div>
@@ -2559,7 +2867,7 @@ export default function FlotaPage() {
                       numero_remito: e.target.value,
                     })
                   }
-                  className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                  className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
                 />
               </div>
 
@@ -2598,7 +2906,7 @@ export default function FlotaPage() {
                         observaciones: e.target.value,
                       })
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
                   />
                 </div>
               )}
@@ -2667,7 +2975,7 @@ export default function FlotaPage() {
                     onChange={(e) =>
                       setFormCamion({ ...formCamion, patente: e.target.value })
                     }
-                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-sm uppercase font-bold"
+                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm uppercase font-bold"
                   />
                 </div>
                 <div>
@@ -2683,7 +2991,7 @@ export default function FlotaPage() {
                         marca_modelo: e.target.value,
                       })
                     }
-                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-sm"
+                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
                   />
                 </div>
               </div>
@@ -2699,7 +3007,7 @@ export default function FlotaPage() {
                     onChange={(e) =>
                       setFormCamion({ ...formCamion, anio: e.target.value })
                     }
-                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-sm"
+                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
                   />
                 </div>
                 <div>
@@ -2715,7 +3023,7 @@ export default function FlotaPage() {
                         kilometros_actuales: e.target.value,
                       })
                     }
-                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-sm"
+                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
                   />
                 </div>
               </div>
@@ -2734,7 +3042,7 @@ export default function FlotaPage() {
                         vencimiento_vtv: e.target.value,
                       })
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-xs"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-xs"
                   />
                 </div>
                 <div>
@@ -2750,7 +3058,7 @@ export default function FlotaPage() {
                         vencimiento_seguro: e.target.value,
                       })
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-xs"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-xs"
                   />
                 </div>
                 <div>
@@ -2766,7 +3074,7 @@ export default function FlotaPage() {
                         vencimiento_habilitacion: e.target.value,
                       })
                     }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-xs"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-xs"
                   />
                 </div>
               </div>

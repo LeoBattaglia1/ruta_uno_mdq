@@ -394,6 +394,9 @@ export const crearViaje = async (req, res) => {
       precio_litro,
       precio_metro_cubico,
       importe_estimado,
+      iva_porcentaje,
+      iva_monto,
+      crear_prefactura,
       estado,
       observaciones,
       recorrido = [],
@@ -401,6 +404,7 @@ export const crearViaje = async (req, res) => {
     } = req.body;
 
     if (!fecha_inicio_viaje || !camion_id || !chofer_id) {
+      conn.release();
       return res.status(400).json({
         error: "Fecha de inicio, camión y chofer son obligatorios",
       });
@@ -478,10 +482,9 @@ export const crearViaje = async (req, res) => {
         precio_km_zona_fria,
         precio_litro,
         precio_metro_cubico,
-        importe_estimado,
         estado,
         observaciones
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
       [
         fecha_inicio_viaje,
@@ -498,7 +501,6 @@ export const crearViaje = async (req, res) => {
         pKmFria,
         pLitro,
         pM3,
-        importeFinal,
         estadoFinal,
         observaciones?.trim() || null,
       ],
@@ -506,6 +508,46 @@ export const crearViaje = async (req, res) => {
 
     const viajeId = result.insertId;
     await guardarTramosYCargas(conn, viajeId, recorrido, cargas);
+
+    let prefacturaId = null;
+    if (cliente_id && crear_prefactura !== false) {
+      const importeNeto = Number(importeFinal.toFixed(2));
+      const ivaPct =
+        iva_porcentaje !== undefined && iva_porcentaje !== null
+          ? Number(iva_porcentaje)
+          : 21;
+      const ivaMontoFinal =
+        iva_monto !== undefined && iva_monto !== null
+          ? Number(Number(iva_monto).toFixed(2))
+          : Number(((importeNeto * ivaPct) / 100).toFixed(2));
+      const importeTotal = Number((importeNeto + ivaMontoFinal).toFixed(2));
+
+      const [resPf] = await conn.query(
+        `
+        INSERT INTO prefacturas
+         (cliente_id, fecha_emision, periodo_desde, periodo_hasta, importe_neto, iva_monto, estado_cobro, importe_total, estado, observaciones)
+        VALUES (?, ?, ?, ?, ?, ?, 'PENDIENTE', ?, 'BORRADOR', ?)
+        `,
+        [
+          Number(cliente_id),
+          fecha_inicio_viaje,
+          fecha_inicio_viaje,
+          fecha_fin_viaje || fecha_inicio_viaje,
+          importeNeto,
+          ivaMontoFinal,
+          importeTotal,
+          numero_orden?.trim()
+            ? `Orden ${numero_orden.trim()}`
+            : `Viaje #${viajeId}`,
+        ],
+      );
+      prefacturaId = resPf.insertId;
+
+      await conn.query(
+        `INSERT INTO prefactura_viajes (prefactura_id, viaje_id, importe) VALUES (?, ?, ?)`,
+        [prefacturaId, viajeId, importeTotal],
+      );
+    }
 
     const meta = await obtenerResumenViaje(conn, viajeId);
     const detalle = [
@@ -515,6 +557,7 @@ export const crearViaje = async (req, res) => {
       meta?.chofer_nombre ? `Chofer ${meta.chofer_nombre}` : null,
       `${kmCalculados} km`,
       `$${importeFinal}`,
+      prefacturaId ? `Prefactura #${prefacturaId}` : null,
     ]
       .filter(Boolean)
       .join(" · ");
@@ -533,7 +576,7 @@ export const crearViaje = async (req, res) => {
       viajeId,
     ]);
     const [completo] = await adjuntarDetallesViajes([creado]);
-    res.status(201).json(completo);
+    res.status(201).json({ ...completo, prefactura_id: prefacturaId });
   } catch (err) {
     await conn.rollback();
     res.status(500).json({ error: err.message || "Error al crear viaje" });
@@ -551,6 +594,7 @@ export const actualizarViaje = async (req, res) => {
       [id],
     );
     if (!existente) {
+      conn.release();
       return res.status(404).json({ error: "Viaje no encontrado" });
     }
 
@@ -570,6 +614,7 @@ export const actualizarViaje = async (req, res) => {
       precio_litro,
       precio_metro_cubico,
       importe_estimado,
+      iva_porcentaje,
       estado,
       observaciones,
       recorrido,
@@ -679,7 +724,6 @@ export const actualizarViaje = async (req, res) => {
         precio_km_zona_fria = ?,
         precio_litro = ?,
         precio_metro_cubico = ?,
-        importe_estimado = ?,
         estado = ?,
         observaciones = ?
       WHERE id = ?
@@ -707,7 +751,6 @@ export const actualizarViaje = async (req, res) => {
         pKmFria,
         pLitro,
         pM3,
-        importeFinal,
         estadoFinal,
         observaciones !== undefined
           ? observaciones?.trim() || null
@@ -723,6 +766,99 @@ export const actualizarViaje = async (req, res) => {
         recorrido,
         Array.isArray(cargas) ? cargas : [],
       );
+    }
+
+    const clienteFinal =
+      cliente_id !== undefined
+        ? cliente_id
+          ? Number(cliente_id)
+          : null
+        : existente.cliente_id;
+
+    const importeNeto = Number(importeFinal.toFixed(2));
+    const ivaPct =
+      iva_porcentaje !== undefined && iva_porcentaje !== null
+        ? Number(iva_porcentaje)
+        : 21;
+    const ivaMontoFinal = Number(((importeNeto * ivaPct) / 100).toFixed(2));
+    const importeTotal = Number((importeNeto + ivaMontoFinal).toFixed(2));
+    const fechaIni = fecha_inicio_viaje || existente.fecha_inicio_viaje;
+    const fechaFin =
+      fecha_fin_viaje !== undefined
+        ? fecha_fin_viaje || fechaIni
+        : existente.fecha_fin_viaje || fechaIni;
+
+    const [links] = await conn.query(
+      `SELECT pv.id, pv.prefactura_id, p.estado, p.numero_factura_arca
+       FROM prefactura_viajes pv
+       INNER JOIN prefacturas p ON p.id = pv.prefactura_id
+       WHERE pv.viaje_id = ?`,
+      [id],
+    );
+
+    if (clienteFinal) {
+      if (links.length > 0) {
+        const link = links[0];
+        if (link.estado === "BORRADOR" && !link.numero_factura_arca) {
+          await conn.query(
+            `UPDATE prefacturas
+             SET cliente_id = ?, fecha_emision = ?, periodo_desde = ?, periodo_hasta = ?,
+                 importe_neto = ?, iva_monto = ?, importe_total = ?
+             WHERE id = ?`,
+            [
+              clienteFinal,
+              fechaIni,
+              fechaIni,
+              fechaFin,
+              importeNeto,
+              ivaMontoFinal,
+              importeTotal,
+              link.prefactura_id,
+            ],
+          );
+          await conn.query(
+            `UPDATE prefactura_viajes SET importe = ? WHERE id = ?`,
+            [importeNeto, link.id],
+          );
+        }
+      } else {
+        const [resPf] = await conn.query(
+          `INSERT INTO prefacturas
+           (cliente_id, fecha_emision, periodo_desde, periodo_hasta, importe_neto, iva_monto, estado_cobro, importe_total, estado, observaciones)
+           VALUES (?, ?, ?, ?, ?, ?, 'PENDIENTE', ?, 'BORRADOR', ?)`,
+          [
+            clienteFinal,
+            fechaIni,
+            fechaIni,
+            fechaFin,
+            importeNeto,
+            ivaMontoFinal,
+            importeTotal,
+            `Viaje #${id}`,
+          ],
+        );
+        await conn.query(
+          `INSERT INTO prefactura_viajes (prefactura_id, viaje_id, importe) VALUES (?, ?, ?)`,
+          [resPf.insertId, id, importeNeto],
+        );
+      }
+    } else if (links.length > 0) {
+      for (const link of links) {
+        if (link.estado === "BORRADOR" && !link.numero_factura_arca) {
+          await conn.query("DELETE FROM prefactura_viajes WHERE id = ?", [
+            link.id,
+          ]);
+          const [[cnt]] = await conn.query(
+            "SELECT COUNT(*) AS total FROM prefactura_viajes WHERE prefactura_id = ?",
+            [link.prefactura_id],
+          );
+          if (Number(cnt?.total || 0) === 0) {
+            await conn.query("DELETE FROM prefacturas WHERE id = ?", [
+              link.prefactura_id,
+            ]);
+          }
+        }
+      }
     }
 
     const meta = await obtenerResumenViaje(conn, id);
@@ -829,9 +965,31 @@ export const eliminarViaje = async (req, res) => {
       return res.status(404).json({ error: "Viaje no encontrado" });
     }
 
+    const [links] = await conn.query(
+      `SELECT pv.prefactura_id, p.estado, p.numero_factura_arca
+       FROM prefactura_viajes pv
+       INNER JOIN prefacturas p ON p.id = pv.prefactura_id
+       WHERE pv.viaje_id = ?`,
+      [id],
+    );
+
     await conn.query("DELETE FROM prefactura_viajes WHERE viaje_id = ?", [id]);
     await conn.query("DELETE FROM viaje_cargas WHERE viaje_id = ?", [id]);
     await conn.query("DELETE FROM viaje_recorrido WHERE viaje_id = ?", [id]);
+
+    for (const link of links) {
+      if (link.estado === "BORRADOR" && !link.numero_factura_arca) {
+        const [[cnt]] = await conn.query(
+          "SELECT COUNT(*) AS total FROM prefactura_viajes WHERE prefactura_id = ?",
+          [link.prefactura_id],
+        );
+        if (Number(cnt?.total || 0) === 0) {
+          await conn.query("DELETE FROM prefacturas WHERE id = ?", [
+            link.prefactura_id,
+          ]);
+        }
+      }
+    }
 
     const [result] = await conn.query("DELETE FROM viajes WHERE id = ?", [id]);
     if (result.affectedRows === 0) {

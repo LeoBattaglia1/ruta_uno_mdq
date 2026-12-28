@@ -56,6 +56,45 @@ function formatearMoneda(valor) {
   });
 }
 
+function calcularDesgloseIva(
+  valorIngresado,
+  condicionIva,
+  porcentajeOtro = "",
+) {
+  const monto = Math.max(0, Number(valorIngresado) || 0);
+  if (condicionIva === "INCLUYE_21") {
+    const neto = Number((monto / 1.21).toFixed(2));
+    const iva = Number((monto - neto).toFixed(2));
+    return {
+      importe_neto: neto,
+      iva_monto: iva,
+      importe_total: Number(monto.toFixed(2)),
+      computa_iva: 1,
+      iva_porcentaje: 21,
+    };
+  }
+  if (condicionIva === "INCLUYE_OTRO") {
+    const pct = Math.max(0, Number(porcentajeOtro) || 0);
+    const divisor = 1 + pct / 100;
+    const neto = divisor > 0 ? Number((monto / divisor).toFixed(2)) : monto;
+    const iva = Number((monto - neto).toFixed(2));
+    return {
+      importe_neto: neto,
+      iva_monto: iva,
+      importe_total: Number(monto.toFixed(2)),
+      computa_iva: pct > 0 ? 1 : 0,
+      iva_porcentaje: pct,
+    };
+  }
+  return {
+    importe_neto: Number(monto.toFixed(2)),
+    iva_monto: 0,
+    importe_total: Number(monto.toFixed(2)),
+    computa_iva: 0,
+    iva_porcentaje: 0,
+  };
+}
+
 function evaluarVencimiento(fecha) {
   if (!fecha) {
     return {
@@ -146,7 +185,7 @@ function crearFormCombustibleInicial(camionId = "", choferId = "") {
     camion_id: camionId ? String(camionId) : "",
     chofer_id: choferId ? String(choferId) : "",
     cliente_id: "",
-    estacion_modo: "CATALOGO", // "CATALOGO" | "OTRA"
+    estacion_modo: "CATALOGO",
     estacion_cliente_id: "",
     ubicacion_id: "",
     proveedor_id: "",
@@ -183,6 +222,8 @@ function crearFormMantenimientoInicial(camionId = "", tipo = "SERVICE") {
     proximo_service_km: "",
     detalle: "",
     costo: "",
+    condicion_iva: "INCLUYE_21",
+    iva_porcentaje_otro: "",
     observaciones: "",
   };
 }
@@ -327,6 +368,16 @@ export default function DashboardPage() {
     [proveedores],
   );
 
+  const desgloseIvaMant = useMemo(
+    () =>
+      calcularDesgloseIva(
+        formMant.costo,
+        formMant.condicion_iva,
+        formMant.iva_porcentaje_otro,
+      ),
+    [formMant.costo, formMant.condicion_iva, formMant.iva_porcentaje_otro],
+  );
+
   // Alerta de pagos pendientes con proveedores (servicios, mantenimientos y compras/gastos)
   const alertaProveedores = useMemo(() => {
     const porService = new Map();
@@ -351,7 +402,7 @@ export default function DashboardPage() {
 
     for (const s of services) {
       if (s.proveedor_id == null) continue;
-      const costo = Number(s.costo || 0);
+      const costo = Number(s.importe_total ?? s.costo ?? 0);
       const pagado =
         porService.get(Number(s.id)) ?? Number(s.monto_pagado || 0);
       const pend = Math.max(0, costo - pagado);
@@ -663,7 +714,6 @@ export default function DashboardPage() {
       });
 
       setModalCombustibleOpen(false);
-
       await cargarDatos();
     } catch (err) {
       setErrorCombustible(
@@ -695,10 +745,24 @@ export default function DashboardPage() {
       return;
     }
 
+    if (
+      formMant.condicion_iva === "INCLUYE_OTRO" &&
+      (formMant.iva_porcentaje_otro === "" ||
+        Number(formMant.iva_porcentaje_otro) < 0)
+    ) {
+      setErrorMant("Ingresá un porcentaje de IVA válido");
+      return;
+    }
+
     setGuardandoMant(true);
     try {
       const esOtro = formMant.proveedor_modo === "OTRO";
       const esService = formMant.tipo === "SERVICE";
+      const desglose = calcularDesgloseIva(
+        formMant.costo,
+        formMant.condicion_iva,
+        formMant.iva_porcentaje_otro,
+      );
 
       const creado = await apiRequest("/flota/services", {
         method: "POST",
@@ -722,7 +786,13 @@ export default function DashboardPage() {
               ? Number(formMant.proximo_service_km)
               : null,
           detalle: formMant.detalle.trim(),
-          costo: formMant.costo !== "" ? Number(formMant.costo) : 0,
+          costo: desglose.importe_total,
+          importe_neto: desglose.importe_neto,
+          iva_monto: desglose.iva_monto,
+          importe_total: desglose.importe_total,
+          computa_iva: desglose.computa_iva,
+          iva_porcentaje: desglose.iva_porcentaje,
+          tipo_iva: formMant.condicion_iva,
           observaciones: mostrarObsMant
             ? formMant.observaciones.trim() || null
             : null,
@@ -1789,6 +1859,89 @@ export default function DashboardPage() {
                     className="w-full px-3 py-2 rounded-2xl border border-slate-200"
                   />
                 </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3 space-y-2">
+                <span className="block text-xs font-semibold text-slate-700">
+                  IVA
+                </span>
+                <div className="flex flex-wrap gap-3 text-xs">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-slate-800">
+                    <input
+                      type="radio"
+                      name="condicion_iva_mant"
+                      checked={formMant.condicion_iva === "INCLUYE_21"}
+                      onChange={() =>
+                        setFormMant((prev) => ({
+                          ...prev,
+                          condicion_iva: "INCLUYE_21",
+                        }))
+                      }
+                    />
+                    Incluye 21% IVA
+                  </label>
+
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-slate-800">
+                    <input
+                      type="radio"
+                      name="condicion_iva_mant"
+                      checked={formMant.condicion_iva === "SIN_IVA"}
+                      onChange={() =>
+                        setFormMant((prev) => ({
+                          ...prev,
+                          condicion_iva: "SIN_IVA",
+                        }))
+                      }
+                    />
+                    No incluye IVA
+                  </label>
+
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-slate-800">
+                    <input
+                      type="radio"
+                      name="condicion_iva_mant"
+                      checked={formMant.condicion_iva === "INCLUYE_OTRO"}
+                      onChange={() =>
+                        setFormMant((prev) => ({
+                          ...prev,
+                          condicion_iva: "INCLUYE_OTRO",
+                        }))
+                      }
+                    />
+                    Incluye otro importe IVA
+                  </label>
+                </div>
+
+                {formMant.condicion_iva === "INCLUYE_OTRO" && (
+                  <div className="pt-1">
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Porcentaje de IVA (%)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="Ej. 10.5"
+                      value={formMant.iva_porcentaje_otro}
+                      onChange={(e) =>
+                        setFormMant((prev) => ({
+                          ...prev,
+                          iva_porcentaje_otro: e.target.value,
+                        }))
+                      }
+                      className="w-40 px-3 py-1.5 rounded-xl border border-amber-300 bg-white text-xs"
+                    />
+                  </div>
+                )}
+
+                {desgloseIvaMant.computa_iva === 1 && (
+                  <p className="text-[11px] font-mono text-slate-600">
+                    Neto: {formatearMoneda(desgloseIvaMant.importe_neto)} · IVA{" "}
+                    {desgloseIvaMant.iva_porcentaje}%:{" "}
+                    {formatearMoneda(desgloseIvaMant.iva_monto)} · Total:{" "}
+                    {formatearMoneda(desgloseIvaMant.importe_total)}
+                  </p>
+                )}
               </div>
 
               {formMant.proveedor_modo === "OTRO" && (

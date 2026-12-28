@@ -83,15 +83,105 @@ function formatearSaldoConSigno(valor) {
   return formatearMoneda(0);
 }
 
+function toNum(v) {
+  if (v == null || v === "") return 0;
+  const n = Number(String(v).replace(",", "."));
+  return Number.isFinite(n) ? n : 0;
+}
+
+function desglosePrefactura(pf) {
+  const total = toNum(pf?.importe_total);
+  const netoRaw = toNum(pf?.importe_neto ?? pf?.importe);
+  const iva = toNum(pf?.iva_monto);
+  if (total > 0) {
+    const neto = netoRaw > 0 ? netoRaw : Math.max(0, total - iva);
+    return { neto, iva, total };
+  }
+  const calcTotal = netoRaw + iva;
+  return { neto: netoRaw, iva, total: calcTotal };
+}
+
 function montoDeViaje(v) {
-  return Number(v.importe_estimado ?? v.importe_total ?? v.importe ?? 0);
+  if (Array.isArray(v?.prefacturas) && v.prefacturas.length > 0) {
+    const total = v.prefacturas.reduce(
+      (acc, pf) => acc + desglosePrefactura(pf).total,
+      0,
+    );
+    if (total > 0) return Number(total.toFixed(2));
+  }
+  const fallback = toNum(v?.prefactura_importe_total ?? v?.importe_total ?? 0);
+  return Number(fallback.toFixed(2));
+}
+
+function ivaDeViaje(v) {
+  if (Array.isArray(v?.prefacturas) && v.prefacturas.length > 0) {
+    const sum = v.prefacturas.reduce(
+      (acc, pf) => acc + desglosePrefactura(pf).iva,
+      0,
+    );
+    return Number(sum.toFixed(2));
+  }
+  return Number(toNum(v?.prefactura_iva_monto ?? 0).toFixed(2));
+}
+
+function prefacturaIdsDeViaje(v) {
+  if (!Array.isArray(v?.prefacturas)) return [];
+  return v.prefacturas
+    .map((pf) => Number(pf?.id))
+    .filter((id) => Number.isFinite(id) && id > 0);
+}
+
+function montoDeService(s) {
+  const raw = s?.importe_total ?? s?.costo ?? s?.importe ?? 0;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : 0;
+}
+
+function calcularDesgloseIvaOrden(valorIngresado, condicionIva, ivaOtroPct) {
+  const monto = Math.max(0, Number(valorIngresado) || 0);
+  if (condicionIva === "INCLUIDO_21") {
+    const neto = Number((monto / 1.21).toFixed(2));
+    const iva = Number((monto - neto).toFixed(2));
+    return {
+      importe_neto: neto,
+      iva_monto: iva,
+      importe_total: Number(monto.toFixed(2)),
+      iva_porcentaje: 21,
+      computa_iva: 1,
+    };
+  }
+  if (condicionIva === "OTRO_IVA") {
+    const pct = Math.max(0, Number(ivaOtroPct) || 0);
+    const neto = Number(monto.toFixed(2));
+    const iva = Number(((neto * pct) / 100).toFixed(2));
+    return {
+      importe_neto: neto,
+      iva_monto: iva,
+      importe_total: Number((neto + iva).toFixed(2)),
+      iva_porcentaje: pct,
+      computa_iva: pct > 0 ? 1 : 0,
+    };
+  }
+  return {
+    importe_neto: Number(monto.toFixed(2)),
+    iva_monto: 0,
+    importe_total: Number(monto.toFixed(2)),
+    iva_porcentaje: 0,
+    computa_iva: 0,
+  };
 }
 
 function estaViajeSaldado(v) {
-  if (Array.isArray(v.prefacturas) && v.prefacturas.length > 0) return true;
-  if (Number(v.saldado ?? 0) === 1 || v.saldado === true) return true;
-  if (Number(v.cobrado ?? 0) === 1 || v.cobrado === true) return true;
-  if (String(v.estado_cobro || "").toUpperCase() === "COBRADO") return true;
+  if (Number(v?.saldado ?? 0) === 1 || v?.saldado === true) return true;
+  if (Number(v?.cobrado ?? 0) === 1 || v?.cobrado === true) return true;
+  if (String(v?.estado_cobro || "").toUpperCase() === "COBRADO") return true;
+  if (Array.isArray(v?.prefacturas) && v.prefacturas.length > 0) {
+    return v.prefacturas.some(
+      (pf) =>
+        String(pf?.estado_cobro || "").toUpperCase() === "COBRADO" ||
+        String(pf?.estado || "").toUpperCase() === "COBRADA",
+    );
+  }
   return false;
 }
 
@@ -175,6 +265,8 @@ const EMPTY_ORDEN_PAGO = {
   camion_id: "",
   fecha: hoyISO(),
   metodo_pago: "TRANSFERENCIA",
+  condicion_iva: "INCLUIDO_21",
+  iva_otro_pct: "10.5",
   numero_referencia: "",
   banco: "",
   fecha_vencimiento: "",
@@ -286,12 +378,10 @@ export default function FinanzasPage() {
     () => new Map(clientes.map((c) => [Number(c.id), c])),
     [clientes],
   );
-
   const mapaProveedores = useMemo(
     () => new Map(proveedores.map((p) => [Number(p.id), p])),
     [proveedores],
   );
-
   const mapaChoferes = useMemo(
     () =>
       new Map(
@@ -302,7 +392,6 @@ export default function FinanzasPage() {
       ),
     [choferes],
   );
-
   const mapaCamiones = useMemo(
     () =>
       new Map(
@@ -346,15 +435,18 @@ export default function FinanzasPage() {
 
     return services
       .map((s) => {
-        const costo = Number(s.costo ?? 0);
+        const costo = montoDeService(s);
         const abonado = abonadoPorService.get(Number(s.id)) || 0;
         const saldoPendiente = Math.max(
           0,
           Number((costo - abonado).toFixed(2)),
         );
         const estadoPago = String(s.estado_pago || "").toUpperCase();
+        const detalle =
+          s.detalle || s.detalle_servicio || s.concepto || "Sin detalle";
         return {
           ...s,
+          detalle,
           costo,
           monto_abonado: abonado,
           saldo_pendiente: saldoPendiente,
@@ -373,6 +465,16 @@ export default function FinanzasPage() {
     [servicesPendientesPago],
   );
 
+  const desgloseIvaOrdenPago = useMemo(
+    () =>
+      calcularDesgloseIvaOrden(
+        formPago.importe_total,
+        formPago.condicion_iva,
+        formPago.iva_otro_pct,
+      ),
+    [formPago.importe_total, formPago.condicion_iva, formPago.iva_otro_pct],
+  );
+
   const abrirModalPagoCombustible = useCallback(
     (consumo) => {
       const detalleCamion = etiquetaCamion(consumo);
@@ -387,6 +489,7 @@ export default function FinanzasPage() {
         proveedor_id: consumo.proveedor_id ? String(consumo.proveedor_id) : "",
         camion_id: consumo.camion_id ? String(consumo.camion_id) : "",
         fecha: toFechaISO(consumo.fecha) || hoyISO(),
+        condicion_iva: "SIN_IVA",
         importe_total: String(Number(consumo.importe || 0)),
         observaciones: `Combustible #${consumo.id} (${formatearFecha(consumo.fecha)} · ${detalleCamion}${litrosTxt})`,
       });
@@ -409,27 +512,20 @@ export default function FinanzasPage() {
 
   const datosResumen = useMemo(() => {
     const semana = rangoSemanaDeFecha(fechaRefSemana);
-
     const coincideFecha = (fechaRaw) => {
       const iso = toFechaISO(fechaRaw);
       if (!iso) return false;
-      if (frecuenciaResumen === "mensual") {
+      if (frecuenciaResumen === "mensual")
         return !mesResumen || iso.slice(0, 7) === mesResumen;
-      }
-      if (frecuenciaResumen === "semanal") {
+      if (frecuenciaResumen === "semanal")
         return iso >= semana.desde && iso <= semana.hasta;
-      }
-      if (frecuenciaResumen === "dia") {
+      if (frecuenciaResumen === "dia")
         return !fechaDiaResumen || iso === fechaDiaResumen;
-      }
       return true;
     };
 
     const entradas = viajes
-      .filter((v) => {
-        const fechaRef = v.fecha_fin_viaje || v.fecha_inicio_viaje;
-        return coincideFecha(fechaRef);
-      })
+      .filter((v) => coincideFecha(v.fecha_fin_viaje || v.fecha_inicio_viaje))
       .map((v) => {
         const pagado = estaViajeSaldado(v);
         const camionLabel = v.camion_id ? etiquetaCamion(v) : "";
@@ -591,13 +687,17 @@ export default function FinanzasPage() {
               (parseFechaLocal(b.fecha)?.getTime() || 0),
           );
 
-        const totalViajes = viajesPend.reduce(
-          (acc, v) => acc + montoDeViaje(v),
-          0,
+        const prefacturaIds = Array.from(
+          new Set(viajesPend.flatMap((v) => prefacturaIdsDeViaje(v))),
         );
-        const totalCargas = cargasPend.reduce(
-          (acc, c) => acc + Number(c.importe || 0),
-          0,
+        const totalViajes = Number(
+          viajesPend.reduce((acc, v) => acc + montoDeViaje(v), 0).toFixed(2),
+        );
+        const totalIvaViajes = Number(
+          viajesPend.reduce((acc, v) => acc + ivaDeViaje(v), 0).toFixed(2),
+        );
+        const totalCargas = Number(
+          cargasPend.reduce((acc, c) => acc + toNum(c.importe), 0).toFixed(2),
         );
         const saldoNeto = Number((totalViajes - totalCargas).toFixed(2));
 
@@ -605,8 +705,10 @@ export default function FinanzasPage() {
           cliente: cli,
           fechaCierre,
           viajesPend,
+          prefacturaIds,
           cargasPend,
           totalViajes,
+          totalIvaViajes,
           totalCargas,
           saldoNeto,
         };
@@ -618,8 +720,10 @@ export default function FinanzasPage() {
     const {
       cliente,
       viajesPend,
+      prefacturaIds,
       cargasPend,
       totalViajes,
+      totalIvaViajes,
       totalCargas,
       saldoNeto,
     } = cuenta;
@@ -629,20 +733,6 @@ export default function FinanzasPage() {
     setError("");
     setAvisoOk("");
     try {
-      const detalleViajes = viajesPend.map((v) => ({
-        viaje_id: Number(v.id),
-        fecha: v.fecha_inicio_viaje,
-        camion_patente: etiquetaCamion(v),
-        importe: Number(montoDeViaje(v).toFixed(2)),
-      }));
-
-      const detalleCargas = cargasPend.map((c) => ({
-        consumo_id: Number(c.id),
-        fecha: c.fecha,
-        camion_patente: etiquetaCamion(c),
-        importe: Number(Number(c.importe || 0).toFixed(2)),
-      }));
-
       await apiRequest(`/finanzas/clientes/${cliente.id}/saldar`, {
         method: "POST",
         body: JSON.stringify({
@@ -650,14 +740,15 @@ export default function FinanzasPage() {
           fecha_cierre: fechaCierre,
           periodo_hasta: fechaCierre,
           viaje_ids: viajesPend.map((v) => Number(v.id)),
+          prefactura_ids: prefacturaIds,
           consumo_ids: cargasPend.map((c) => Number(c.id)),
-          viajes: detalleViajes,
-          cargas_combustible: detalleCargas,
-          total_viajes: Number(totalViajes.toFixed(2)),
-          total_cargas: Number(totalCargas.toFixed(2)),
+          total_viajes: totalViajes,
+          total_iva_viajes: totalIvaViajes,
+          total_cargas: totalCargas,
           saldo_neto: saldoNeto,
           diferencia: saldoNeto,
-          observaciones: `Liquidación al ${formatearFecha(fechaCierre)} (${viajesPend.length} viajes · ${cargasPend.length} cargas)`,
+          aplicar_iva: false,
+          observaciones: `Liquidación al ${formatearFecha(fechaCierre)} (${viajesPend.length} viajes · ${prefacturaIds.length} prefacturas · ${cargasPend.length} cargas)`,
         }),
       });
       setAvisoOk(
@@ -685,13 +776,11 @@ export default function FinanzasPage() {
           acc + Number(mapaServicesPendientes.get(sid)?.saldo_pendiente || 0),
         0,
       );
-
       const nuevaSeleccion = prorratearSeleccionServices(
         nuevosIds,
         mapaServicesPendientes,
         sumaSaldos,
       );
-
       const refService =
         servicesPendientesPago.find((s) => Number(s.id) === nuevosIds[0]) ||
         srv;
@@ -711,9 +800,7 @@ export default function FinanzasPage() {
 
   const handleCambioImportePago = (valorStr) => {
     setFormPago((prev) => {
-      if (prev.modo !== "SERVICE") {
-        return { ...prev, importe_total: valorStr };
-      }
+      if (prev.modo !== "SERVICE") return { ...prev, importe_total: valorStr };
       const idsActuales = Object.keys(prev.services_seleccionados).map(Number);
       const nuevaSeleccion =
         idsActuales.length > 0
@@ -737,7 +824,21 @@ export default function FinanzasPage() {
 
     const esService = formPago.modo === "SERVICE";
     const esCombustible = formPago.modo === "COMBUSTIBLE";
-    const totalOrden = Number(formPago.importe_total || 0);
+    const esOrdenLibre = !esService && !esCombustible;
+    const desglose = esOrdenLibre
+      ? calcularDesgloseIvaOrden(
+          formPago.importe_total,
+          formPago.condicion_iva,
+          formPago.iva_otro_pct,
+        )
+      : {
+          importe_neto: Number(formPago.importe_total || 0),
+          iva_monto: 0,
+          iva_porcentaje: 0,
+          importe_total: Number(formPago.importe_total || 0),
+          computa_iva: 0,
+        };
+    const totalOrden = desglose.importe_total;
 
     const idsSeleccionados = Object.keys(formPago.services_seleccionados).map(
       Number,
@@ -769,7 +870,6 @@ export default function FinanzasPage() {
     try {
       const esOtros =
         !formPago.proveedor_id || formPago.proveedor_id === "OTROS";
-
       const extraCheque = [
         formPago.banco ? `Banco: ${formPago.banco}` : null,
         formPago.fecha_vencimiento
@@ -778,33 +878,42 @@ export default function FinanzasPage() {
       ]
         .filter(Boolean)
         .join(" · ");
-
+      const etiquetaIva =
+        esOrdenLibre && desglose.computa_iva === 1
+          ? formPago.condicion_iva === "INCLUIDO_21"
+            ? `IVA 21% incl. (Neto ${formatearMoneda(desglose.importe_neto)} + IVA ${formatearMoneda(desglose.iva_monto)})`
+            : `IVA ${desglose.iva_porcentaje}% adic. (Neto ${formatearMoneda(desglose.importe_neto)} + IVA ${formatearMoneda(desglose.iva_monto)})`
+          : null;
       const obsFinal = [
         formPago.observaciones?.trim() || null,
+        etiquetaIva,
         extraCheque || null,
       ]
         .filter(Boolean)
         .join(" | ");
 
-      const payload = {
-        proveedor_id: esOtros ? null : Number(formPago.proveedor_id),
-        fecha: formPago.fecha,
-        metodo_pago: formPago.metodo_pago,
-        numero_referencia: formPago.numero_referencia || null,
-        importe_total: totalOrden,
-        observaciones: obsFinal || null,
-        concepto_compra: formPago.observaciones?.trim() || null,
-        crear_compra_administrativa: !esService && !esCombustible,
-        consumo_id:
-          esCombustible && formPago.consumo_id
-            ? Number(formPago.consumo_id)
-            : null,
-        items,
-      };
-
       await apiRequest("/finanzas/ordenes-pago/completa", {
         method: "POST",
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          proveedor_id: esOtros ? null : Number(formPago.proveedor_id),
+          fecha: formPago.fecha,
+          metodo_pago: formPago.metodo_pago,
+          numero_referencia: formPago.numero_referencia || null,
+          importe_neto: desglose.importe_neto,
+          iva_monto: desglose.iva_monto,
+          iva_porcentaje: desglose.iva_porcentaje,
+          computa_iva: desglose.computa_iva,
+          tipo_iva: esOrdenLibre ? formPago.condicion_iva : "SIN_IVA",
+          importe_total: totalOrden,
+          observaciones: obsFinal || null,
+          concepto_compra: formPago.observaciones?.trim() || null,
+          crear_compra_administrativa: esOrdenLibre,
+          consumo_id:
+            esCombustible && formPago.consumo_id
+              ? Number(formPago.consumo_id)
+              : null,
+          items,
+        }),
       });
 
       if (esCombustible && formPago.consumo_id) {
@@ -887,11 +996,9 @@ export default function FinanzasPage() {
       const viajeObj = viajesPendientesClienteCobro.find(
         (v) => Number(v.id) === Number(formCobro.viaje_id),
       );
-
       const detalleViaje = viajeObj
         ? `Viaje #${viajeObj.id} (${formatearFecha(viajeObj.fecha_inicio_viaje)} · ${etiquetaCamion(viajeObj)})`
         : null;
-
       const detalleExtra = [
         detalleViaje,
         formCobro.banco ? `Banco: ${formCobro.banco}` : null,
@@ -927,13 +1034,10 @@ export default function FinanzasPage() {
   const esChequeOrdenPago = ["CHEQUE", "ECHEQ"].includes(
     String(formPago.metodo_pago || "").toUpperCase(),
   );
-
   const esChequeCobro = ["CHEQUE", "ECHEQ"].includes(
     String(formCobro.tipo_pago || "").toUpperCase(),
   );
-
   const hayViajesPendientesCobro = viajesPendientesCobroTotal.length > 0;
-
   const nombreProveedorBloqueado = formPago.proveedor_id
     ? mapaProveedores.get(Number(formPago.proveedor_id))?.nombre ||
       `Proveedor #${formPago.proveedor_id}`
@@ -1347,11 +1451,9 @@ export default function FinanzasPage() {
                     <span className="text-sm sm:text-base font-extrabold text-slate-900">
                       {cliente.nombre}
                     </span>
-
                     <span className="text-xs font-semibold text-sky-900 bg-sky-100 px-2.5 py-0.5 rounded-full">
                       {viajesPend.length} viajes · {cargasPend.length} cargas
                     </span>
-
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-xs font-bold font-mono border ${
                         esPositivo
@@ -1603,17 +1705,27 @@ export default function FinanzasPage() {
                 <strong className="text-slate-900">
                   {formatearFecha(hoyISO())}
                 </strong>{" "}
-                con {confirmSaldarCuenta.viajesPend.length} viajes y{" "}
-                {confirmSaldarCuenta.cargasPend.length} cargas de combustible.
+                según sus prefacturas pendientes.
               </p>
 
               <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-1 text-xs">
                 <div className="flex justify-between">
-                  <span className="text-slate-600">Total viajes:</span>
+                  <span className="text-slate-600">
+                    Total viajes ({confirmSaldarCuenta.prefacturaIds.length}{" "}
+                    prefacturas):
+                  </span>
                   <span className="font-mono font-bold text-emerald-800">
                     {formatearMoneda(confirmSaldarCuenta.totalViajes)}
                   </span>
                 </div>
+                {confirmSaldarCuenta.totalIvaViajes > 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">IVA prefacturas:</span>
+                    <span className="font-mono font-semibold text-slate-700">
+                      {formatearMoneda(confirmSaldarCuenta.totalIvaViajes)}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-slate-600">Total combustibles:</span>
                   <span className="font-mono font-bold text-rose-800">
@@ -1767,10 +1879,7 @@ export default function FinanzasPage() {
                   <select
                     value={formPago.proveedor_id}
                     onChange={(e) =>
-                      setFormPago({
-                        ...formPago,
-                        proveedor_id: e.target.value,
-                      })
+                      setFormPago({ ...formPago, proveedor_id: e.target.value })
                     }
                     className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 bg-white"
                   >
@@ -1832,6 +1941,80 @@ export default function FinanzasPage() {
                   className="w-full px-3.5 py-2 rounded-2xl border border-slate-200"
                 />
               </div>
+
+              {formPago.modo === "GASTO" && (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3 space-y-2.5">
+                  <span className="block text-xs font-semibold text-slate-700">
+                    IVA
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                    {[
+                      { id: "INCLUIDO_21", label: "Incluye IVA 21%" },
+                      { id: "SIN_IVA", label: "Sin IVA" },
+                      { id: "OTRO_IVA", label: "Otro IVA" },
+                    ].map((op) => {
+                      const activo = formPago.condicion_iva === op.id;
+                      return (
+                        <label
+                          key={op.id}
+                          className={`flex items-center gap-2 px-3 py-2 rounded-xl border cursor-pointer font-semibold transition ${
+                            activo
+                              ? "bg-amber-50 border-amber-400 text-amber-950"
+                              : "bg-white border-slate-200 text-slate-700 hover:bg-slate-100/70"
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="condicion_iva_orden"
+                            checked={activo}
+                            onChange={() =>
+                              setFormPago((prev) => ({
+                                ...prev,
+                                condicion_iva: op.id,
+                              }))
+                            }
+                            className="accent-amber-600 shrink-0"
+                          />
+                          <span className="leading-tight whitespace-nowrap">
+                            {op.label}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  {formPago.condicion_iva === "OTRO_IVA" && (
+                    <div className="flex items-center gap-2 pt-1">
+                      <label className="text-xs font-semibold text-slate-700 shrink-0">
+                        % IVA:
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={formPago.iva_otro_pct}
+                        onChange={(e) =>
+                          setFormPago((prev) => ({
+                            ...prev,
+                            iva_otro_pct: e.target.value,
+                          }))
+                        }
+                        placeholder="Ej. 10.5"
+                        className="w-28 px-3 py-1.5 rounded-xl border border-amber-300 bg-white text-xs font-semibold"
+                      />
+                    </div>
+                  )}
+
+                  {desgloseIvaOrdenPago.computa_iva === 1 && (
+                    <p className="text-[11px] font-mono text-slate-600">
+                      Neto: {formatearMoneda(desgloseIvaOrdenPago.importe_neto)}{" "}
+                      · IVA ({desgloseIvaOrdenPago.iva_porcentaje}%):{" "}
+                      {formatearMoneda(desgloseIvaOrdenPago.iva_monto)} · Total:{" "}
+                      {formatearMoneda(desgloseIvaOrdenPago.importe_total)}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {esChequeOrdenPago ? (
                 <div className="space-y-3 p-3 rounded-2xl bg-sky-50/70 border border-sky-200">

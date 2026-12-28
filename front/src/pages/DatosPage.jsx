@@ -6,7 +6,6 @@ import {
   Fuel,
   Gauge,
   Infinity as InfinityIcon,
-  PieChart,
   RefreshCw,
   Scale,
   TrendingUp,
@@ -17,6 +16,12 @@ import { apiRequest } from "../api/client";
 
 function mesActualISO() {
   return new Date().toISOString().slice(0, 7);
+}
+
+function toNum(val) {
+  if (val == null || val === "") return 0;
+  const n = Number(String(val).replace(",", "."));
+  return Number.isFinite(n) ? n : 0;
 }
 
 function fmtARS(n) {
@@ -37,6 +42,97 @@ function etiquetaCamion(c) {
   const nombre = (c.marca_modelo || c.nombre || "").trim();
   const patente = (c.patente || `Camión #${c.id}`).trim();
   return nombre ? `${nombre} (${patente})` : patente;
+}
+
+function estaViajeSaldado(v) {
+  if (Number(v?.saldado ?? 0) === 1 || v?.saldado === true) return true;
+  if (Number(v?.cobrado ?? 0) === 1 || v?.cobrado === true) return true;
+  if (String(v?.estado_cobro || "").toUpperCase() === "COBRADO") return true;
+  if (Array.isArray(v?.prefacturas) && v.prefacturas.length > 0) {
+    return v.prefacturas.some(
+      (pf) =>
+        String(pf?.estado_cobro || "").toUpperCase() === "COBRADO" ||
+        String(pf?.estado || "").toUpperCase() === "COBRADA",
+    );
+  }
+  return false;
+}
+
+function montoViajeDesdePrefactura(v) {
+  if (Array.isArray(v?.prefacturas) && v.prefacturas.length > 0) {
+    const total = v.prefacturas.reduce((acc, pf) => {
+      const impTotal = toNum(pf?.importe_total);
+      if (impTotal > 0) return acc + impTotal;
+      const neto = toNum(pf?.importe_neto ?? pf?.importe ?? 0);
+      const iva = toNum(pf?.iva_monto ?? 0);
+      return acc + neto + iva;
+    }, 0);
+    if (total > 0) return Number(total.toFixed(2));
+  }
+  return toNum(v?.prefactura_importe_total ?? v?.importe_total ?? 0);
+}
+
+function ivaDebitoViaje(v, mapaPrefacturasPorViaje) {
+  if (Array.isArray(v?.prefacturas) && v.prefacturas.length > 0) {
+    const sum = v.prefacturas.reduce(
+      (acc, pf) => acc + toNum(pf?.iva_monto),
+      0,
+    );
+    if (sum > 0) return sum;
+  }
+  const pfDirecta = mapaPrefacturasPorViaje.get(Number(v?.id));
+  if (pfDirecta && pfDirecta.iva_monto != null) {
+    return toNum(pfDirecta.iva_monto);
+  }
+  if (v?.prefactura_iva_monto != null) {
+    return toNum(v.prefactura_iva_monto);
+  }
+  return 0;
+}
+
+function estaPagadoGasto(item) {
+  if (Number(item?.pagado ?? 1) === 0 || item?.pagado === false) return false;
+  const estado = String(item?.estado_pago || item?.estado || "").toUpperCase();
+  if (estado === "PENDIENTE" || estado === "IMPAGO") return false;
+  return true;
+}
+
+function construirMapaAbonosService(ordenes = [], itemsSueltos = []) {
+  const mapa = new Map();
+  const acumular = (serviceId, importe) => {
+    if (serviceId == null) return;
+    const id = Number(serviceId);
+    if (!Number.isFinite(id) || id <= 0) return;
+    const monto = toNum(importe);
+    mapa.set(id, Number(((mapa.get(id) || 0) + monto).toFixed(2)));
+  };
+
+  for (const it of itemsSueltos) {
+    acumular(it?.service_id, it?.importe_abonado);
+  }
+  for (const op of ordenes) {
+    if (!Array.isArray(op?.items)) continue;
+    for (const it of op.items) {
+      acumular(it?.service_id, it?.importe_abonado);
+    }
+  }
+  return mapa;
+}
+
+function estadoPagoService(service, mapaAbonosService) {
+  const total = toNum(
+    service?.importe_total ?? service?.costo ?? service?.importe,
+  );
+  const abonado = mapaAbonosService.get(Number(service?.id)) || 0;
+  const estado = String(
+    service?.estado_pago || service?.estado || "",
+  ).toUpperCase();
+
+  if (total > 0) {
+    return abonado >= total - 0.01 || estado === "PAGADO";
+  }
+
+  return abonado > 0 || estado === "PAGADO";
 }
 
 function DonutChart({ items, totalLabel, animKeyStr }) {
@@ -286,7 +382,6 @@ export default function DatosPage() {
   const [animTick, setAnimTick] = useState(0);
   const [loading, setLoading] = useState(false);
 
-  // Acordeones cerrados por defecto
   const [openFlota, setOpenFlota] = useState(false);
   const [openChoferes, setOpenChoferes] = useState(false);
 
@@ -295,9 +390,12 @@ export default function DatosPage() {
     choferes: [],
     clientes: [],
     viajes: [],
+    prefacturas: [],
     consumos: [],
     services: [],
     ordenes: [],
+    ordenPagosItems: [],
+    comprasGastos: [],
     licencias: [],
     novedades: [],
   });
@@ -310,9 +408,12 @@ export default function DatosPage() {
         choferes,
         clientes,
         viajes,
+        prefacturas,
         consumos,
         services,
         ordenes,
+        ordenPagosItems,
+        comprasGastos,
         licencias,
         novedades,
       ] = await Promise.all([
@@ -320,9 +421,12 @@ export default function DatosPage() {
         apiRequest("/flota/choferes").catch(() => []),
         apiRequest("/catalogos/clientes").catch(() => []),
         apiRequest("/viajes").catch(() => []),
+        apiRequest("/finanzas/prefacturas").catch(() => []),
         apiRequest("/flota/consumos").catch(() => []),
         apiRequest("/flota/services").catch(() => []),
         apiRequest("/finanzas/ordenes-pago").catch(() => []),
+        apiRequest("/finanzas/orden-pagos-items").catch(() => []),
+        apiRequest("/finanzas/compras-gastos").catch(() => []),
         apiRequest("/flota/chofer-licencias").catch(() => []),
         apiRequest("/flota/choferes-novedades").catch(() => []),
       ]);
@@ -331,9 +435,12 @@ export default function DatosPage() {
         choferes: Array.isArray(choferes) ? choferes : [],
         clientes: Array.isArray(clientes) ? clientes : [],
         viajes: Array.isArray(viajes) ? viajes : [],
+        prefacturas: Array.isArray(prefacturas) ? prefacturas : [],
         consumos: Array.isArray(consumos) ? consumos : [],
         services: Array.isArray(services) ? services : [],
         ordenes: Array.isArray(ordenes) ? ordenes : [],
+        ordenPagosItems: Array.isArray(ordenPagosItems) ? ordenPagosItems : [],
+        comprasGastos: Array.isArray(comprasGastos) ? comprasGastos : [],
         licencias: Array.isArray(licencias) ? licencias : [],
         novedades: Array.isArray(novedades) ? novedades : [],
       });
@@ -355,49 +462,107 @@ export default function DatosPage() {
       return String(fecha || "").startsWith(periodo);
     };
 
+    const mapaPrefacturasPorViaje = new Map();
+    for (const pf of raw.prefacturas) {
+      if (pf?.viaje_id != null) {
+        const key = Number(pf.viaje_id);
+        const prev = mapaPrefacturasPorViaje.get(key) || { iva_monto: 0 };
+        mapaPrefacturasPorViaje.set(key, {
+          ...pf,
+          iva_monto: toNum(prev.iva_monto) + toNum(pf.iva_monto),
+        });
+      }
+    }
+
+    const mapaAbonosService = construirMapaAbonosService(
+      raw.ordenes,
+      raw.ordenPagosItems,
+    );
+
     const viajesFil = raw.viajes.filter((v) =>
       enPeriodo(v.fecha_fin_viaje || v.fecha_inicio_viaje),
     );
     const combFil = raw.consumos.filter((c) => enPeriodo(c.fecha));
     const srvFil = raw.services.filter((s) => enPeriodo(s.fecha));
     const opFil = raw.ordenes.filter((o) => enPeriodo(o.fecha));
+    const comprasFil = raw.comprasGastos.filter((cg) => enPeriodo(cg.fecha));
     const licFil = raw.licencias.filter((l) =>
       enPeriodo(l.fecha_inicio || l.fecha || l.desde),
     );
     const novFil = raw.novedades.filter((n) => enPeriodo(n.fecha));
 
-    const ingresos = viajesFil.reduce(
-      (a, v) => a + Number(v.importe_estimado ?? v.importe_total ?? 0),
+    // Débito fiscal: viajes (saldados y pendientes) desde prefacturas.iva_monto
+    let debitoPagado = 0;
+    let debitoPendiente = 0;
+    for (const v of viajesFil) {
+      const iva = ivaDebitoViaje(v, mapaPrefacturasPorViaje);
+      if (estaViajeSaldado(v)) {
+        debitoPagado += iva;
+      } else {
+        debitoPendiente += iva;
+      }
+    }
+
+    // Fallback: si el débito por viajes dio 0 pero hay prefacturas en el período (o en TODO si no tienen fecha)
+    if (debitoPagado + debitoPendiente === 0 && raw.prefacturas.length > 0) {
+      const pfFil = raw.prefacturas.filter((pf) => {
+        const f = pf?.fecha || pf?.fecha_emision || pf?.created_at;
+        if (!f) return modoTodo;
+        return enPeriodo(f);
+      });
+      for (const pf of pfFil) {
+        const iva = toNum(pf?.iva_monto);
+        const cobrada =
+          String(pf?.estado_cobro || "").toUpperCase() === "COBRADO" ||
+          String(pf?.estado || "").toUpperCase() === "COBRADA";
+        if (cobrada) debitoPagado += iva;
+        else debitoPendiente += iva;
+      }
+    }
+
+    debitoPagado = Number(debitoPagado.toFixed(2));
+    debitoPendiente = Number(debitoPendiente.toFixed(2));
+    const debito = Number((debitoPagado + debitoPendiente).toFixed(2));
+
+    // Crédito fiscal:
+    // - consumo_combustible: importe * 0.21
+    // - service: iva_monto directo (estado pagado según orden_pagos_items)
+    // - compras_gastos: iva_monto directo
+    let creditoPagado = 0;
+    let creditoPendiente = 0;
+
+    for (const c of combFil) {
+      const iva = toNum(c.importe) * 0.21;
+      if (estaPagadoGasto(c)) creditoPagado += iva;
+      else creditoPendiente += iva;
+    }
+
+    for (const s of srvFil) {
+      const iva = toNum(s.iva_monto);
+      if (estadoPagoService(s, mapaAbonosService)) creditoPagado += iva;
+      else creditoPendiente += iva;
+    }
+
+    for (const cg of comprasFil) {
+      const iva = toNum(cg.iva_monto);
+      if (estaPagadoGasto(cg)) creditoPagado += iva;
+      else creditoPendiente += iva;
+    }
+
+    creditoPagado = Number(creditoPagado.toFixed(2));
+    creditoPendiente = Number(creditoPendiente.toFixed(2));
+    const credito = Number((creditoPagado + creditoPendiente).toFixed(2));
+
+    const combTotal = combFil.reduce((a, c) => a + toNum(c.importe), 0);
+    const srvTotal = srvFil.reduce(
+      (a, s) => a + toNum(s.importe_total ?? s.costo),
       0,
     );
-    const combTotal = combFil.reduce((a, c) => a + Number(c.importe || 0), 0);
-    const combLitros = combFil.reduce((a, c) => a + Number(c.litros || 0), 0);
-    const srvTotal = srvFil.reduce((a, s) => a + Number(s.costo || 0), 0);
     const otrosGastosTotal = opFil.reduce(
-      (a, o) => a + Number(o.importe_total || 0),
+      (a, o) => a + toNum(o.importe_total),
       0,
     );
 
-    const debito = ingresos - ingresos / 1.21;
-    const baseCredito =
-      combFil
-        .filter((c) => c.computa_iva !== false && c.computa_iva !== 0)
-        .reduce((a, c) => a + Number(c.importe || 0), 0) +
-      srvFil
-        .filter((s) => s.computa_iva !== false && s.computa_iva !== 0)
-        .reduce((a, s) => a + Number(s.costo || 0), 0) +
-      opFil
-        .filter((o) => o.computa_iva !== false && o.computa_iva !== 0)
-        .reduce((a, o) => a + Number(o.importe_total || 0), 0);
-    const credito = baseCredito - baseCredito / 1.21;
-
-    const gastosConIva = baseCredito;
-    const gastosSinIva = Math.max(
-      0,
-      combTotal + srvTotal + otrosGastosTotal - baseCredito,
-    );
-
-    // Flota por camión
     const porCamion = new Map();
     for (const cm of raw.camiones) {
       porCamion.set(Number(cm.id), {
@@ -430,22 +595,22 @@ export default function DatosPage() {
 
     for (const v of viajesFil) {
       const c = ensureCamion(v.camion_id, v.camion_patente);
-      c.ingresos += Number(v.importe_estimado ?? v.importe_total ?? 0);
-      c.km += Number(v.kilometros ?? v.km_recorridos ?? v.km ?? 0);
+      c.ingresos += montoViajeDesdePrefactura(v);
+      c.km += toNum(v.kilometros_totales ?? v.kilometros ?? v.km);
     }
     for (const c of combFil) {
       const cam = ensureCamion(c.camion_id);
-      cam.combustible += Number(c.importe || 0);
-      cam.litros += Number(c.litros || 0);
+      cam.combustible += toNum(c.importe);
+      cam.litros += toNum(c.litros);
     }
     for (const s of srvFil) {
       const cam = ensureCamion(s.camion_id);
-      cam.services += Number(s.costo || 0);
+      cam.services += toNum(s.importe_total ?? s.costo);
     }
     for (const o of opFil) {
       if (o.camion_id != null) {
         const cam = ensureCamion(o.camion_id);
-        cam.otrosGastos += Number(o.importe_total || 0);
+        cam.otrosGastos += toNum(o.importe_total);
       }
     }
 
@@ -464,12 +629,10 @@ export default function DatosPage() {
       })
       .sort((a, b) => b.margen - a.margen);
 
-    // Ordenado de mejor a mayor rendimiento (más km por litro primero)
     const flotaPorRendimiento = [...flotaPorMargen].sort(
       (a, b) => b.kmPorLitro - a.kmPorLitro,
     );
 
-    // Choferes
     const statsChofer = new Map();
     for (const ch of raw.choferes) {
       statsChofer.set(Number(ch.id), {
@@ -493,8 +656,8 @@ export default function DatosPage() {
       const st = statsChofer.get(Number(v.chofer_id));
       if (!st) continue;
       st.viajes += 1;
-      const km = Number(v.kilometros ?? v.km_recorridos ?? v.km ?? 0);
-      const kmFria = Number(v.km_zona_fria ?? (v.zona_fria ? km : 0));
+      const km = toNum(v.kilometros_totales ?? v.kilometros ?? v.km);
+      const kmFria = toNum(v.km_zona_fria ?? (v.zona_fria ? km : 0));
       st.kmTotal += km;
       st.kmZonaFria += kmFria;
       st.kmNoFria += Math.max(0, km - kmFria);
@@ -505,13 +668,13 @@ export default function DatosPage() {
       const st = statsChofer.get(Number(n.chofer_id));
       if (!st) continue;
       st.adelantosCant += 1;
-      st.adelantosMonto += Number(n.monto || 0);
+      st.adelantosMonto += toNum(n.monto);
     }
 
     for (const l of licFil) {
       const st = statsChofer.get(Number(l.chofer_id));
       if (!st) continue;
-      st.diasLicencia += Number(l.dias ?? l.cantidad_dias ?? 1);
+      st.diasLicencia += toNum(l.dias ?? l.cantidad_dias ?? 1);
       if (l.tipo) st.tipoLicencia = l.tipo;
     }
 
@@ -520,42 +683,41 @@ export default function DatosPage() {
       .filter((x) => x.diasLicencia > 0)
       .sort((a, b) => b.diasLicencia - a.diasLicencia);
 
-    // Evolución mensual
     const mesesMap = new Map();
     const addMes = (fecha, campo, val) => {
       const m = String(fecha || "").slice(0, 7);
       if (!/^\d{4}-\d{2}$/.test(m)) return;
       if (!modoTodo && m !== periodo) return;
       const obj = mesesMap.get(m) || { periodo: m, ingresos: 0, egresos: 0 };
-      obj[campo] += Number(val || 0);
+      obj[campo] += toNum(val);
       mesesMap.set(m, obj);
     };
     for (const v of raw.viajes) {
       addMes(
         v.fecha_fin_viaje || v.fecha_inicio_viaje,
         "ingresos",
-        v.importe_estimado ?? v.importe_total ?? 0,
+        montoViajeDesdePrefactura(v),
       );
     }
-    for (const c of raw.consumos) addMes(c.fecha, "egresos", c.importe || 0);
-    for (const s of raw.services) addMes(s.fecha, "egresos", s.costo || 0);
-    for (const o of raw.ordenes)
-      addMes(o.fecha, "egresos", o.importe_total || 0);
+    for (const c of raw.consumos) addMes(c.fecha, "egresos", c.importe);
+    for (const s of raw.services)
+      addMes(s.fecha, "egresos", s.importe_total ?? s.costo);
+    for (const o of raw.ordenes) addMes(o.fecha, "egresos", o.importe_total);
 
     const serieMensual = Array.from(mesesMap.values()).sort((a, b) =>
       a.periodo.localeCompare(b.periodo),
     );
 
-    // Top clientes
     const mapClientes = new Map();
-    for (const cl of raw.clientes)
+    for (const cl of raw.clientes) {
       mapClientes.set(Number(cl.id), cl.nombre || `Cliente #${cl.id}`);
+    }
     const acumClientes = new Map();
     for (const v of viajesFil) {
       const id = Number(v.cliente_id || 0);
       const nombre =
         v.cliente_nombre || mapClientes.get(id) || `Cliente #${id}`;
-      const monto = Number(v.importe_estimado ?? v.importe_total ?? 0);
+      const monto = montoViajeDesdePrefactura(v);
       acumClientes.set(nombre, (acumClientes.get(nombre) || 0) + monto);
     }
     const palette = ["#0ea5e9", "#6366f1", "#10b981", "#f59e0b", "#ec4899"];
@@ -570,12 +732,13 @@ export default function DatosPage() {
 
     return {
       debito,
+      debitoPagado,
+      debitoPendiente,
       credito,
+      creditoPagado,
+      creditoPendiente,
       saldoIva: debito - credito,
-      gastosConIva,
-      gastosSinIva,
       combTotal,
-      combLitros,
       srvTotal,
       otrosGastosTotal,
       flotaPorMargen,
@@ -606,7 +769,6 @@ export default function DatosPage() {
     <div className="space-y-6">
       <style>{`@keyframes dash { to { stroke-dashoffset: 0; } }`}</style>
 
-      {/* Header */}
       <section className="rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-900 to-sky-800 text-white p-5 sm:p-6 shadow-lg flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
           <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full bg-white/15">
@@ -665,86 +827,117 @@ export default function DatosPage() {
         </div>
       </section>
 
-      {/* IVA */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="rounded-3xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-2">
-              <Scale className="w-4 h-4 text-indigo-600" />
-              IVA Débito vs. Crédito
-            </h2>
-            <span
-              className={`px-3 py-1 rounded-full text-xs font-extrabold ${
-                datos.saldoIva >= 0
-                  ? "bg-rose-100 text-rose-800"
-                  : "bg-emerald-100 text-emerald-800"
-              }`}
-            >
-              {datos.saldoIva >= 0 ? "IVA a pagar: " : "IVA a favor: "}
-              {fmtARS(Math.abs(datos.saldoIva))}
-            </span>
-          </div>
-
-          <div key={currentAnimKey} className="space-y-4">
-            {[
-              {
-                label: "Débito fiscal (cobrado en viajes)",
-                valor: datos.debito,
-                grad: "from-sky-500 to-indigo-600",
-              },
-              {
-                label: "Crédito fiscal (gastos computables)",
-                valor: datos.credito,
-                grad: "from-amber-400 to-orange-500",
-              },
-            ].map((b) => (
-              <div key={b.label} className="space-y-1.5">
-                <div className="flex justify-between text-xs font-bold text-slate-700">
-                  <span>{b.label}</span>
-                  <span className="font-mono">{fmtARS(b.valor)}</span>
-                </div>
-                <div className="h-7 rounded-2xl bg-slate-100 overflow-hidden p-1">
-                  <div
-                    className={`h-full rounded-xl bg-gradient-to-r ${b.grad} transition-all duration-700 ease-out`}
-                    style={{
-                      width: `${
-                        b.valor > 0
-                          ? Math.max(5, Math.round((b.valor / maxIva) * 100))
-                          : 0
-                      }%`,
-                    }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
+      <div className="rounded-3xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-2">
+            <Scale className="w-4 h-4 text-indigo-600" />
+            IVA Débito vs. Crédito
+          </h2>
+          <span
+            className={`px-3 py-1 rounded-full text-xs font-extrabold ${
+              datos.saldoIva >= 0
+                ? "bg-rose-100 text-rose-800"
+                : "bg-emerald-100 text-emerald-800"
+            }`}
+          >
+            {datos.saldoIva >= 0 ? "IVA a pagar: " : "IVA a favor: "}
+            {fmtARS(Math.abs(datos.saldoIva))}
+          </span>
         </div>
 
-        <div className="rounded-3xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
-          <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-2">
-            <PieChart className="w-4 h-4 text-violet-600" />
-            Gastos con IVA vs. Sin IVA
-          </h2>
-          <DonutChart
-            animKeyStr={currentAnimKey}
-            totalLabel={fmtARS(datos.gastosConIva + datos.gastosSinIva)}
-            items={[
-              {
-                label: "Computa IVA",
-                valor: datos.gastosConIva,
-                color: "#10b981",
-              },
-              {
-                label: "Sin IVA / No computable",
-                valor: datos.gastosSinIva,
-                color: "#94a3b8",
-              },
-            ]}
-          />
+        <div key={currentAnimKey} className="space-y-4">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap justify-between gap-2 text-xs font-bold text-slate-700">
+              <span>Débito fiscal</span>
+              <div className="flex flex-wrap items-center gap-3 font-mono">
+                <span className="text-emerald-700">
+                  Saldados: {fmtARS(datos.debitoPagado)}
+                </span>
+                <span className="text-amber-700">
+                  Pendientes: {fmtARS(datos.debitoPendiente)}
+                </span>
+                <span className="text-slate-900">
+                  Total: {fmtARS(datos.debito)}
+                </span>
+              </div>
+            </div>
+            <div className="h-7 rounded-2xl bg-slate-100 overflow-hidden p-1 flex gap-1">
+              <div
+                className="h-full rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 transition-all duration-700 ease-out"
+                style={{
+                  width: `${
+                    datos.debitoPagado > 0
+                      ? Math.max(
+                          4,
+                          Math.round((datos.debitoPagado / maxIva) * 100),
+                        )
+                      : 0
+                  }%`,
+                }}
+              />
+              <div
+                className="h-full rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 transition-all duration-700 ease-out"
+                style={{
+                  width: `${
+                    datos.debitoPendiente > 0
+                      ? Math.max(
+                          4,
+                          Math.round((datos.debitoPendiente / maxIva) * 100),
+                        )
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap justify-between gap-2 text-xs font-bold text-slate-700">
+              <span>Crédito fiscal</span>
+              <div className="flex flex-wrap items-center gap-3 font-mono">
+                <span className="text-sky-700">
+                  Pagados: {fmtARS(datos.creditoPagado)}
+                </span>
+                <span className="text-rose-700">
+                  No pagados: {fmtARS(datos.creditoPendiente)}
+                </span>
+                <span className="text-slate-900">
+                  Total: {fmtARS(datos.credito)}
+                </span>
+              </div>
+            </div>
+            <div className="h-7 rounded-2xl bg-slate-100 overflow-hidden p-1 flex gap-1">
+              <div
+                className="h-full rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 transition-all duration-700 ease-out"
+                style={{
+                  width: `${
+                    datos.creditoPagado > 0
+                      ? Math.max(
+                          4,
+                          Math.round((datos.creditoPagado / maxIva) * 100),
+                        )
+                      : 0
+                  }%`,
+                }}
+              />
+              <div
+                className="h-full rounded-xl bg-gradient-to-r from-rose-500 to-orange-500 transition-all duration-700 ease-out"
+                style={{
+                  width: `${
+                    datos.creditoPendiente > 0
+                      ? Math.max(
+                          4,
+                          Math.round((datos.creditoPendiente / maxIva) * 100),
+                        )
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Distribución de gastos vs Top clientes */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="rounded-3xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
           <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-800">
@@ -795,7 +988,6 @@ export default function DatosPage() {
         </div>
       </div>
 
-      {/* Evolución Ingresos vs Egresos */}
       <div className="rounded-3xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
         <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-2">
           <TrendingUp className="w-4 h-4 text-emerald-600" />
@@ -807,7 +999,6 @@ export default function DatosPage() {
         />
       </div>
 
-      {/* Desplegable 1: Estadística de flota */}
       <Acordeon
         titulo="Estadística de flota"
         badge="Ordenado por margen · Barras verticales de ingresos/gastos y rendimiento"
@@ -815,7 +1006,6 @@ export default function DatosPage() {
         open={openFlota}
         onToggle={() => setOpenFlota((v) => !v)}
       >
-        {/* 1. Barras verticales Ingresos vs Gastos (mayor a menor margen) */}
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
@@ -861,12 +1051,10 @@ export default function DatosPage() {
                     <div
                       className="w-6 rounded-t-xl bg-gradient-to-t from-emerald-600 to-teal-400 transition-all duration-700 ease-out"
                       style={{ height: `${c.ingresos > 0 ? hIng : 2}px` }}
-                      title={`Ingresos: ${fmtARS(c.ingresos)}`}
                     />
                     <div
                       className="w-6 rounded-t-xl bg-gradient-to-t from-rose-600 to-amber-400 transition-all duration-700 ease-out"
                       style={{ height: `${c.gastos > 0 ? hGas : 2}px` }}
-                      title={`Gastos: ${fmtARS(c.gastos)}`}
                     />
                   </div>
                   <p className="text-[11px] font-bold text-slate-800 text-center leading-tight">
@@ -878,7 +1066,6 @@ export default function DatosPage() {
           </div>
         </div>
 
-        {/* 2. Combustible vs Km (barras paralelas) + 3. Columna de Rendimiento */}
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
           <div className="xl:col-span-2 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -886,16 +1073,6 @@ export default function DatosPage() {
                 <Fuel className="w-4 h-4 text-sky-600" />
                 Litros cargados vs. Kilómetros realizados
               </h3>
-              <div className="flex items-center gap-3 text-[11px] font-bold">
-                <span className="inline-flex items-center gap-1 text-sky-700">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-sky-500" />
-                  Litros
-                </span>
-                <span className="inline-flex items-center gap-1 text-indigo-700">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-indigo-500" />
-                  Km
-                </span>
-              </div>
             </div>
 
             <div
@@ -964,7 +1141,6 @@ export default function DatosPage() {
         </div>
       </Acordeon>
 
-      {/* Desplegable 2: Estadística de choferes */}
       <Acordeon
         titulo="Estadística de choferes"
         badge="Barras verticales de kilómetros (zona fría / no fría), adelantos y licencias"
@@ -972,7 +1148,6 @@ export default function DatosPage() {
         open={openChoferes}
         onToggle={() => setOpenChoferes((v) => !v)}
       >
-        {/* Barras verticales compactas por chofer */}
         <div
           key={`ch-${currentAnimKey}`}
           className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4 items-end bg-slate-50 rounded-2xl p-4 border border-slate-200/80 min-h-[240px]"
@@ -999,7 +1174,6 @@ export default function DatosPage() {
                     <div
                       className="w-full bg-cyan-300"
                       style={{ height: `${pctFria}%` }}
-                      title={`Zona fría: ${fmtNum(ch.kmZonaFria, 0)} km`}
                     />
                   </div>
                 </div>
@@ -1021,7 +1195,6 @@ export default function DatosPage() {
           })}
         </div>
 
-        {/* Licencias solo si días > 0 */}
         <div className="space-y-2.5">
           <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
             Días de licencia (solo choferes con días &gt; 0)

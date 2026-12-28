@@ -22,6 +22,13 @@ function normalizarPagado(body, fallback = 0) {
   return Number(fallback) ? 1 : 0;
 }
 
+function normalizarComputaIva(valor, fallback = 1) {
+  if (valor === undefined || valor === null || valor === "") return fallback;
+  if (valor === false || valor === "false") return 0;
+  if (valor === true || valor === "true") return 1;
+  return Number(valor) ? 1 : 0;
+}
+
 async function resolverProveedorGenericoId(conn) {
   const [[existente]] = await conn.query(
     "SELECT id FROM proveedores WHERE LOWER(nombre) = 'otros' LIMIT 1",
@@ -276,6 +283,7 @@ export const renovarVencimientoCamion = async (req, res) => {
     metodo_pago = "TRANSFERENCIA",
     numero_referencia,
     observaciones,
+    computa_iva,
   } = req.body;
 
   const tipoNorm = String(tipo || "")
@@ -339,10 +347,12 @@ export const renovarVencimientoCamion = async (req, res) => {
         ? Number(proveedor_id)
         : await resolverProveedorGenericoId(conn);
 
+      const computaIvaFinal = normalizarComputaIva(computa_iva, 0);
+
       const [cgRes] = await conn.query(
         `INSERT INTO compras_gastos
-         (proveedor_id, camion_id, fecha, tipo_comprobante, concepto, importe_neto, iva_monto, importe_total, estado_pago)
-         VALUES (?, ?, ?, ?, ?, ?, 0.00, ?, 'PAGADA')`,
+         (proveedor_id, camion_id, fecha, tipo_comprobante, concepto, importe_neto, iva_monto, importe_total, estado_pago, computa_iva)
+         VALUES (?, ?, ?, ?, ?, ?, 0.00, ?, 'PAGADA', ?)`,
         [
           proveedorIdFinal,
           Number(id),
@@ -351,6 +361,7 @@ export const renovarVencimientoCamion = async (req, res) => {
           concepto,
           importeNum,
           importeNum,
+          computaIvaFinal,
         ],
       );
       compraGastoId = cgRes.insertId;
@@ -521,7 +532,10 @@ const SELECT_SERVICE_BASE = `
     s.kilometros,
     s.proximo_service_km,
     s.detalle,
-    s.costo,
+    s.importe_neto,
+    s.iva_monto,
+    s.importe_total,
+    s.computa_iva,
     s.observaciones,
     COALESCE(c_prov.nombre, p.nombre) AS proveedor_nombre,
     p.rubro AS proveedor_rubro,
@@ -555,7 +569,11 @@ export const crearService = async (req, res) => {
     kilometros,
     proximo_service_km,
     detalle,
+    importe_neto,
+    iva_monto,
+    importe_total,
     costo,
+    computa_iva,
     observaciones,
   } = req.body;
 
@@ -565,10 +583,26 @@ export const crearService = async (req, res) => {
       .json({ error: "Completá camión, fecha, tipo y detalle" });
   }
 
-  const costoNum = costo !== "" && costo != null ? Number(costo) : 0;
-  if (Number.isNaN(costoNum) || costoNum < 0) {
-    return res.status(400).json({ error: "Costo inválido" });
+  const rawTotal =
+    importe_total !== undefined && importe_total !== "" && importe_total != null
+      ? importe_total
+      : costo;
+  const totalNum = rawTotal !== "" && rawTotal != null ? Number(rawTotal) : 0;
+  if (Number.isNaN(totalNum) || totalNum < 0) {
+    return res.status(400).json({ error: "Importe inválido" });
   }
+
+  const computaIvaFinal = normalizarComputaIva(computa_iva, 1);
+  const ivaNum =
+    computaIvaFinal === 0
+      ? 0
+      : iva_monto !== undefined && iva_monto !== "" && iva_monto != null
+        ? Number(iva_monto) || 0
+        : Number((totalNum - totalNum / 1.21).toFixed(2));
+  const netoNum =
+    importe_neto !== undefined && importe_neto !== "" && importe_neto != null
+      ? Number(importe_neto) || 0
+      : Number((totalNum - ivaNum).toFixed(2));
 
   const kmNum =
     kilometros !== "" && kilometros != null ? Number(kilometros) : null;
@@ -607,8 +641,8 @@ export const crearService = async (req, res) => {
 
     const [result] = await conn.query(
       `INSERT INTO services
-       (camion_id, proveedor_id, fecha, tipo, kilometros, proximo_service_km, detalle, costo, observaciones)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (camion_id, proveedor_id, fecha, tipo, kilometros, proximo_service_km, detalle, importe_neto, iva_monto, importe_total, computa_iva, observaciones)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         Number(camion_id),
         provIdNum,
@@ -617,7 +651,10 @@ export const crearService = async (req, res) => {
         kmNum,
         proxKmNum,
         detalleLimpio,
-        costoNum,
+        netoNum,
+        ivaNum,
+        totalNum,
+        computaIvaFinal,
         obsLimpia,
       ],
     );
@@ -638,7 +675,7 @@ export const crearService = async (req, res) => {
         cm?.patente ? `Camión ${cm.patente}` : null,
         tipoNorm,
         detalleLimpio,
-        `$${costoNum}`,
+        `$${totalNum}`,
       ]
         .filter(Boolean)
         .join(" · "),
@@ -681,14 +718,24 @@ export const actualizarService = async (req, res) => {
     kilometros,
     proximo_service_km,
     detalle,
+    importe_neto,
+    iva_monto,
+    importe_total,
     costo,
+    computa_iva,
     observaciones,
   } = req.body;
 
-  const costoNum =
-    costo !== undefined && costo !== "" && costo != null ? Number(costo) : null;
-  if (costoNum !== null && (Number.isNaN(costoNum) || costoNum < 0)) {
-    return res.status(400).json({ error: "Costo inválido" });
+  const rawTotal =
+    importe_total !== undefined && importe_total !== "" && importe_total != null
+      ? importe_total
+      : costo;
+  const totalNum =
+    rawTotal !== undefined && rawTotal !== "" && rawTotal != null
+      ? Number(rawTotal)
+      : null;
+  if (totalNum !== null && (Number.isNaN(totalNum) || totalNum < 0)) {
+    return res.status(400).json({ error: "Importe inválido" });
   }
 
   const conn = await pool.getConnection();
@@ -752,7 +799,24 @@ export const actualizarService = async (req, res) => {
     const camionIdFinal =
       camion_id !== undefined ? Number(camion_id) : existente.camion_id;
     const fechaFinal = fecha || existente.fecha;
-    const costoFinal = costoNum !== null ? costoNum : existente.costo;
+    const totalFinal =
+      totalNum !== null ? totalNum : Number(existente.importe_total || 0);
+    const computaIvaFinal = normalizarComputaIva(
+      computa_iva,
+      Number(existente.computa_iva ?? 1),
+    );
+    const ivaFinal =
+      computaIvaFinal === 0
+        ? 0
+        : iva_monto !== undefined && iva_monto !== "" && iva_monto != null
+          ? Number(iva_monto) || 0
+          : totalNum !== null
+            ? Number((totalFinal - totalFinal / 1.21).toFixed(2))
+            : Number(existente.iva_monto || 0);
+    const netoFinal =
+      importe_neto !== undefined && importe_neto !== "" && importe_neto != null
+        ? Number(importe_neto) || 0
+        : Number((totalFinal - ivaFinal).toFixed(2));
     const obsFinal =
       observaciones !== undefined
         ? observaciones?.trim() || null
@@ -760,7 +824,7 @@ export const actualizarService = async (req, res) => {
 
     await conn.query(
       `UPDATE services
-       SET camion_id = ?, proveedor_id = ?, fecha = ?, tipo = ?, kilometros = ?, proximo_service_km = ?, detalle = ?, costo = ?, observaciones = ?
+       SET camion_id = ?, proveedor_id = ?, fecha = ?, tipo = ?, kilometros = ?, proximo_service_km = ?, detalle = ?, importe_neto = ?, iva_monto = ?, importe_total = ?, computa_iva = ?, observaciones = ?
        WHERE id = ?`,
       [
         camionIdFinal,
@@ -770,7 +834,10 @@ export const actualizarService = async (req, res) => {
         kmFinal,
         proxKmFinal,
         detalleLimpio,
-        costoFinal,
+        netoFinal,
+        ivaFinal,
+        totalFinal,
+        computaIvaFinal,
         obsFinal,
         Number(id),
       ],
@@ -785,7 +852,7 @@ export const actualizarService = async (req, res) => {
         "Editar service",
         tipoNorm,
         detalleLimpio,
-        `$${Number(costoFinal || 0)}`,
+        `$${Number(totalFinal || 0)}`,
       ]
         .filter(Boolean)
         .join(" · "),

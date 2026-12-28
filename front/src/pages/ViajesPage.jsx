@@ -34,6 +34,15 @@ const PRODUCTOS_VALIDOS = [
   "EVOLUX",
 ];
 
+const IVA_PORCENTAJE_DEFAULT = 21;
+
+const PRECIOS_DEFAULT = {
+  precio_km_ruta: "",
+  precio_km_zona_fria: "",
+  precio_litro: "37.16",
+  precio_metro_cubico: "110000",
+};
+
 // Referencia aproximada del cruce del Río Colorado hacia el sur (zona fría)
 const LATITUD_RIO_COLORADO = -39.85;
 
@@ -120,10 +129,11 @@ const EMPTY_FORM = {
 
 const EMPTY_PAGO = {
   tipo_cobro: "KILOMETRO",
-  precio_km_ruta: "",
-  precio_km_zona_fria: "",
-  precio_litro: "",
-  precio_metro_cubico: "",
+  precio_km_ruta: PRECIOS_DEFAULT.precio_km_ruta,
+  precio_km_zona_fria: PRECIOS_DEFAULT.precio_km_zona_fria,
+  precio_litro: PRECIOS_DEFAULT.precio_litro,
+  precio_metro_cubico: PRECIOS_DEFAULT.precio_metro_cubico,
+  iva_porcentaje: IVA_PORCENTAJE_DEFAULT,
 };
 
 function normalizarTipoCobro(valor) {
@@ -1240,6 +1250,18 @@ export default function ViajesPage() {
     kmZonaFriaFinales,
   ]);
 
+  const ivaPorcentaje = Number(pago.iva_porcentaje ?? IVA_PORCENTAJE_DEFAULT);
+
+  const ivaMontoViaje = useMemo(
+    () => Number(((importeEstimadoViaje * ivaPorcentaje) / 100).toFixed(2)),
+    [importeEstimadoViaje, ivaPorcentaje],
+  );
+
+  const totalConIvaViaje = useMemo(
+    () => Number((importeEstimadoViaje + ivaMontoViaje).toFixed(2)),
+    [importeEstimadoViaje, ivaMontoViaje],
+  );
+
   const pasosTimelineForm = useMemo(
     () =>
       puntosSecuencia.map((p) => ({
@@ -1470,17 +1492,22 @@ export default function ViajesPage() {
     setPago({
       tipo_cobro: normalizarTipoCobro(viaje.tipo_cobro),
       precio_km_ruta:
-        viaje.precio_km_ruta != null ? String(viaje.precio_km_ruta) : "",
+        viaje.precio_km_ruta != null
+          ? String(viaje.precio_km_ruta)
+          : PRECIOS_DEFAULT.precio_km_ruta,
       precio_km_zona_fria:
         viaje.precio_km_zona_fria != null
           ? String(viaje.precio_km_zona_fria)
-          : "",
+          : PRECIOS_DEFAULT.precio_km_zona_fria,
       precio_litro:
-        viaje.precio_litro != null ? String(viaje.precio_litro) : "",
+        viaje.precio_litro != null
+          ? String(viaje.precio_litro)
+          : PRECIOS_DEFAULT.precio_litro,
       precio_metro_cubico:
         viaje.precio_metro_cubico != null
           ? String(viaje.precio_metro_cubico)
-          : "",
+          : PRECIOS_DEFAULT.precio_metro_cubico,
+      iva_porcentaje: IVA_PORCENTAJE_DEFAULT,
     });
     setResumenPendiente(null);
     setVistaFormulario(true);
@@ -1915,6 +1942,9 @@ export default function ViajesPage() {
           ? Number(pago.precio_metro_cubico)
           : null,
       importe_estimado: importeEstimadoViaje,
+      iva_porcentaje: ivaPorcentaje,
+      iva_monto: ivaMontoViaje,
+      crear_prefactura: Boolean(form.cliente_id),
       recorrido: recorridoPayload,
       cargas: cargasPayload,
     };
@@ -1960,6 +1990,9 @@ export default function ViajesPage() {
         totalLitros: totalLitrosCargados,
         totalMetrosCubicos,
         importeEstimado: importeEstimadoViaje,
+        ivaPorcentaje,
+        ivaMonto: ivaMontoViaje,
+        totalConIva: totalConIvaViaje,
         estado: payload.estado,
       },
       pasosResumen,
@@ -3325,13 +3358,27 @@ export default function ViajesPage() {
                 </div>
               )}
 
-              <div className="pt-3 border-t border-emerald-200/80 flex items-center justify-between">
-                <span className="font-bold text-slate-800">
-                  TOTAL ESTIMADO DEL VIAJE:
-                </span>
-                <span className="text-base sm:text-lg font-extrabold text-emerald-800 font-mono">
-                  {formatearMoneda(importeEstimadoViaje)}
-                </span>
+              <div className="pt-3 border-t border-emerald-200/80 space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-slate-700">
+                  <span className="font-semibold">Subtotal neto estimado:</span>
+                  <span className="font-mono font-bold text-slate-900">
+                    {formatearMoneda(importeEstimadoViaje)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs text-slate-700">
+                  <span className="font-semibold">IVA ({ivaPorcentaje}%):</span>
+                  <span className="font-mono font-bold text-slate-900">
+                    {formatearMoneda(ivaMontoViaje)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between pt-1.5 border-t border-emerald-200/60">
+                  <span className="font-bold text-slate-800">
+                    TOTAL ESTIMADO CON IVA:
+                  </span>
+                  <span className="text-base sm:text-lg font-extrabold text-emerald-800 font-mono">
+                    {formatearMoneda(totalConIvaViaje)}
+                  </span>
+                </div>
               </div>
             </div>
           </div>
@@ -3404,10 +3451,18 @@ export default function ViajesPage() {
                   </strong>
                 </div>
                 <div>
-                  <span className="text-slate-500 block">Total estimado</span>
+                  <span className="text-slate-500 block">
+                    Total estimado (Neto + IVA{" "}
+                    {resumenPendiente.cabecera.ivaPorcentaje}%)
+                  </span>
                   <strong className="font-mono text-emerald-800">
-                    {formatearMoneda(resumenPendiente.cabecera.importeEstimado)}
+                    {formatearMoneda(resumenPendiente.cabecera.totalConIva)}
                   </strong>
+                  <span className="block text-[10px] text-slate-500 font-mono">
+                    Neto:{" "}
+                    {formatearMoneda(resumenPendiente.cabecera.importeEstimado)}{" "}
+                    · IVA: {formatearMoneda(resumenPendiente.cabecera.ivaMonto)}
+                  </span>
                 </div>
               </div>
 
@@ -3593,7 +3648,7 @@ export default function ViajesPage() {
                       ))}
                     </select>
 
-                    {esProgramado && (
+                    {(esProgramado || esEnProceso) && (
                       <button
                         type="button"
                         onClick={() => abrirEditarViaje(v)}

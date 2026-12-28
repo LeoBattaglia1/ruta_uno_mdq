@@ -188,21 +188,26 @@ export default function ProveedoresPage() {
   // Se excluyen proveedores vinculados a clientes para evitar duplicación con Clientes
   const proveedoresFiltrados = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
-    return proveedores.filter((p) => {
-      if (Number(p.activo ?? 1) === 0) return false;
-      if (p.cliente_id != null) return false;
-      if (!q) return true;
-      const rubro = String(p.rubro || "OTRO").toLowerCase();
-      return (
-        (p.nombre || "").toLowerCase().includes(q) ||
-        (p.razon_social || "").toLowerCase().includes(q) ||
-        (p.cuit || "").toLowerCase().includes(q) ||
-        (p.direccion || "").toLowerCase().includes(q) ||
-        rubro.includes(q)
+    return proveedores
+      .filter((p) => {
+        if (Number(p.activo ?? 1) === 0) return false;
+        if (p.cliente_id != null) return false;
+        if (!q) return true;
+        const rubro = String(p.rubro || "OTRO").toLowerCase();
+        return (
+          (p.nombre || "").toLowerCase().includes(q) ||
+          (p.razon_social || "").toLowerCase().includes(q) ||
+          (p.cuit || "").toLowerCase().includes(q) ||
+          (p.direccion || "").toLowerCase().includes(q) ||
+          rubro.includes(q)
+        );
+      })
+      .sort((a, b) =>
+        String(a.nombre || "").localeCompare(String(b.nombre || ""), "es", {
+          sensitivity: "base",
+        }),
       );
-    });
   }, [proveedores, busqueda]);
-
   const proveedorActivo = useMemo(
     () =>
       proveedores.find((p) => Number(p.id) === Number(proveedorSelId)) || null,

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
 import {
   Plus,
   Trash2,
@@ -673,6 +674,10 @@ function MapaTramos({ puntos, tramosConRuta, onSeleccionarRutaTramo }) {
 }
 
 export default function ViajesPage() {
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const disparoNuevoProcesadoRef = useRef(false);
+
   const [viajes, setViajes] = useState([]);
   const [ubicaciones, setUbicaciones] = useState([]);
   const [estacionesCliente, setEstacionesCliente] = useState([]);
@@ -748,6 +753,66 @@ export default function ViajesPage() {
   useEffect(() => {
     cargarTodo();
   }, [cargarTodo]);
+
+  const abrirNuevoViaje = useCallback(() => {
+    setErrorForm("");
+    setEditandoId(null);
+    setForm({ ...EMPTY_FORM, estado: "PROGRAMADO", kilometros_totales: "0" });
+    setSalidaVisitada(false);
+    setModalOtraSalidaOpen(false);
+    setSalida({
+      ubicacion_id: "",
+      observaciones: "",
+      mostrarObservacion: false,
+      cargas: [],
+    });
+    setIntermedias([]);
+    setLlegada({
+      ubicacion_id: "",
+      observaciones: "",
+      mostrarObservacion: false,
+    });
+    setPuntoAbierto(null);
+    setRutasPorTramo({});
+    setEditandoKmTotales(false);
+    setKmZonaFriaManual(null);
+    setPago(EMPTY_PAGO);
+    setResumenPendiente(null);
+    setVistaFormulario(true);
+  }, []);
+
+  const cerrarFormularioViaje = useCallback(() => {
+    disparoNuevoProcesadoRef.current = false;
+    setResumenPendiente(null);
+    setVistaFormulario(false);
+  }, []);
+
+  useEffect(() => {
+    const quiereNuevo =
+      searchParams.get("nuevo") === "1" ||
+      Boolean(location.state?.abrirNuevoViaje);
+
+    if (!quiereNuevo || disparoNuevoProcesadoRef.current) return;
+
+    disparoNuevoProcesadoRef.current = true;
+    abrirNuevoViaje();
+
+    if (searchParams.get("nuevo") === "1") {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete("nuevo");
+      setSearchParams(nextParams, { replace: true });
+    }
+
+    if (location.state?.abrirNuevoViaje) {
+      window.history.replaceState({}, "", location.pathname);
+    }
+  }, [
+    searchParams,
+    setSearchParams,
+    location.pathname,
+    location.state,
+    abrirNuevoViaje,
+  ]);
 
   const ubicacionesEmpresa = useMemo(() => {
     const idsEstaciones = new Set(
@@ -1316,33 +1381,6 @@ export default function ViajesPage() {
       return Number(a.id || 0) - Number(b.id || 0);
     });
   }, [viajes, filtroEstado]);
-
-  const abrirNuevoViaje = () => {
-    setErrorForm("");
-    setEditandoId(null);
-    setForm({ ...EMPTY_FORM, estado: "PROGRAMADO", kilometros_totales: "0" });
-    setSalidaVisitada(false);
-    setModalOtraSalidaOpen(false);
-    setSalida({
-      ubicacion_id: "",
-      observaciones: "",
-      mostrarObservacion: false,
-      cargas: [],
-    });
-    setIntermedias([]);
-    setLlegada({
-      ubicacion_id: "",
-      observaciones: "",
-      mostrarObservacion: false,
-    });
-    setPuntoAbierto(null);
-    setRutasPorTramo({});
-    setEditandoKmTotales(false);
-    setKmZonaFriaManual(null);
-    setPago(EMPTY_PAGO);
-    setResumenPendiente(null);
-    setVistaFormulario(true);
-  };
 
   const abrirEditarViaje = (viaje) => {
     setErrorForm("");
@@ -2016,8 +2054,7 @@ export default function ViajesPage() {
         });
       }
 
-      setResumenPendiente(null);
-      setVistaFormulario(false);
+      cerrarFormularioViaje();
       await cargarTodo();
     } catch (err) {
       setErrorForm(err.message || "No se pudo guardar el viaje");
@@ -2148,7 +2185,7 @@ export default function ViajesPage() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setVistaFormulario(false)}
+              onClick={cerrarFormularioViaje}
               className="neuro-btn inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs sm:text-sm font-semibold text-slate-700 cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />

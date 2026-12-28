@@ -183,8 +183,10 @@ function estadoVencimientoLicencia(fecha) {
   if (!fecha) {
     return {
       label: "Sin fecha",
-      boxClass: "bg-slate-100 border-slate-300 text-slate-700",
-      badgeClass: "bg-slate-200 text-slate-700",
+      boxClass:
+        "bg-slate-100 border-slate-300 text-slate-700 hover:bg-emerald-600 hover:border-emerald-600 hover:text-white",
+      badgeClass:
+        "bg-slate-200 text-slate-700 group-hover/lic:bg-white/20 group-hover/lic:text-white",
       vencida: false,
     };
   }
@@ -194,8 +196,10 @@ function estadoVencimientoLicencia(fecha) {
   if (!venc) {
     return {
       label: String(fecha),
-      boxClass: "bg-slate-100 border-slate-300 text-slate-700",
-      badgeClass: "bg-slate-200 text-slate-700",
+      boxClass:
+        "bg-slate-100 border-slate-300 text-slate-700 hover:bg-emerald-600 hover:border-emerald-600 hover:text-white",
+      badgeClass:
+        "bg-slate-200 text-slate-700 group-hover/lic:bg-white/20 group-hover/lic:text-white",
       vencida: false,
     };
   }
@@ -206,8 +210,10 @@ function estadoVencimientoLicencia(fecha) {
   if (diffDias < 0) {
     return {
       label: "VENCIDA",
-      boxClass: "bg-rose-50 border-rose-400 text-rose-950 ring-2 ring-rose-200",
-      badgeClass: "bg-rose-600 text-white",
+      boxClass:
+        "bg-rose-50 border-rose-400 text-rose-950 ring-2 ring-rose-200 hover:bg-emerald-600 hover:border-emerald-600 hover:text-white hover:ring-emerald-200",
+      badgeClass:
+        "bg-rose-600 text-white group-hover/lic:bg-white/20 group-hover/lic:text-white",
       vencida: true,
     };
   }
@@ -215,15 +221,18 @@ function estadoVencimientoLicencia(fecha) {
     return {
       label: `Vence en ${diffDias}d`,
       boxClass:
-        "bg-amber-50 border-amber-400 text-amber-950 ring-2 ring-amber-200",
-      badgeClass: "bg-amber-500 text-white",
+        "bg-amber-50 border-amber-400 text-amber-950 ring-2 ring-amber-200 hover:bg-emerald-600 hover:border-emerald-600 hover:text-white hover:ring-emerald-200",
+      badgeClass:
+        "bg-amber-500 text-white group-hover/lic:bg-white/20 group-hover/lic:text-white",
       vencida: false,
     };
   }
   return {
     label: "Vigente",
-    boxClass: "bg-emerald-50/90 border-emerald-300 text-emerald-950",
-    badgeClass: "bg-emerald-600 text-white",
+    boxClass:
+      "bg-emerald-50/90 border-emerald-300 text-emerald-950 hover:bg-emerald-600 hover:border-emerald-600 hover:text-white",
+    badgeClass:
+      "bg-emerald-600 text-white group-hover/lic:bg-white/20 group-hover/lic:text-white",
     vencida: false,
   };
 }
@@ -329,6 +338,12 @@ export default function ChoferesPage() {
   const [guardandoChofer, setGuardandoChofer] = useState(false);
   const [errorChofer, setErrorChofer] = useState("");
   const fileInputRef = useRef(null);
+
+  // Acceso directo: modal para editar vencimiento de licencia
+  const [choferLicenciaModal, setChoferLicenciaModal] = useState(null);
+  const [fechaLicenciaModal, setFechaLicenciaModal] = useState("");
+  const [guardandoLicenciaModal, setGuardandoLicenciaModal] = useState(false);
+  const [errorLicenciaModal, setErrorLicenciaModal] = useState("");
 
   // Modal masivo: Cargar sueldos
   const [modalSueldosOpen, setModalSueldosOpen] = useState(false);
@@ -696,6 +711,77 @@ export default function ChoferesPage() {
     });
     setErrorChofer("");
     setModalChoferOpen(true);
+  };
+
+  const abrirModalVencimientoLicencia = (ch) => {
+    setChoferLicenciaModal(ch);
+    setFechaLicenciaModal(
+      ch.vencimiento_licencia
+        ? String(ch.vencimiento_licencia).slice(0, 10)
+        : "",
+    );
+    setErrorLicenciaModal("");
+  };
+
+  const handleGuardarVencimientoLicencia = async (e) => {
+    e.preventDefault();
+    if (!choferLicenciaModal?.id) return;
+
+    setErrorLicenciaModal("");
+    setGuardandoLicenciaModal(true);
+
+    try {
+      const payload = {
+        nombre: choferLicenciaModal.nombre || "",
+        apellido: choferLicenciaModal.apellido || "",
+        cuil: choferLicenciaModal.cuil || "",
+        telefono: choferLicenciaModal.telefono || "",
+        mail: choferLicenciaModal.mail || "",
+        fecha_ingreso: choferLicenciaModal.fecha_ingreso
+          ? String(choferLicenciaModal.fecha_ingreso).slice(0, 10)
+          : "",
+        vencimiento_licencia: fechaLicenciaModal || "",
+        banco: choferLicenciaModal.banco || "",
+        camion_habitual_id: choferLicenciaModal.camion_habitual_id
+          ? String(choferLicenciaModal.camion_habitual_id)
+          : "",
+        foto_url: choferLicenciaModal.foto_url || "",
+      };
+
+      const actualizado = await apiRequest(
+        `/flota/choferes/${choferLicenciaModal.id}`,
+        {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        },
+      );
+
+      const nuevaFecha =
+        actualizado?.vencimiento_licencia !== undefined
+          ? actualizado.vencimiento_licencia
+          : fechaLicenciaModal || null;
+
+      setChoferes((prev) =>
+        prev.map((item) =>
+          Number(item.id) === Number(choferLicenciaModal.id)
+            ? {
+                ...(actualizado && typeof actualizado === "object"
+                  ? actualizado
+                  : item),
+                vencimiento_licencia: nuevaFecha,
+              }
+            : item,
+        ),
+      );
+
+      setChoferLicenciaModal(null);
+    } catch (err) {
+      setErrorLicenciaModal(
+        err.message || "No se pudo actualizar el vencimiento de licencia",
+      );
+    } finally {
+      setGuardandoLicenciaModal(false);
+    }
   };
 
   const handleBuscarFotoEnPC = async (e) => {
@@ -1126,8 +1212,14 @@ export default function ChoferesPage() {
                     </div>
 
                     <div className="p-3 pt-1">
-                      <div
-                        className={`rounded-2xl border-2 px-3 py-2 flex items-center justify-between gap-2 ${licenciaInfo.boxClass}`}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          abrirModalVencimientoLicencia(ch);
+                        }}
+                        title="Editar vencimiento de licencia"
+                        className={`group/lic w-full rounded-2xl border-2 px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${licenciaInfo.boxClass}`}
                       >
                         <div className="min-w-0">
                           <p className="text-[10px] font-extrabold uppercase tracking-wider opacity-75 flex items-center gap-1">
@@ -1144,11 +1236,11 @@ export default function ChoferesPage() {
                         </div>
 
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${licenciaInfo.badgeClass}`}
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 transition-colors ${licenciaInfo.badgeClass}`}
                         >
                           {licenciaInfo.label}
                         </span>
-                      </div>
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -1689,6 +1781,73 @@ export default function ChoferesPage() {
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Modal Rápido: Editar vencimiento de licencia */}
+      {choferLicenciaModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-sm rounded-3xl border border-slate-200 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-emerald-50/70">
+              <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                Vencimiento de licencia
+              </h2>
+              <button
+                type="button"
+                onClick={() => setChoferLicenciaModal(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleGuardarVencimientoLicencia}
+              className="p-5 space-y-4"
+            >
+              <p className="text-sm font-bold text-slate-800">
+                {choferLicenciaModal.nombre}{" "}
+                {choferLicenciaModal.apellido || ""}
+              </p>
+
+              {errorLicenciaModal && (
+                <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+                  {errorLicenciaModal}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-emerald-900 mb-1">
+                  Nueva fecha de vencimiento
+                </label>
+                <input
+                  type="date"
+                  value={fechaLicenciaModal}
+                  onChange={(e) => setFechaLicenciaModal(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-2xl border-2 border-emerald-300 bg-emerald-50/40 text-sm font-semibold text-slate-800"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setChoferLicenciaModal(null)}
+                  className="px-4 py-2 rounded-2xl text-sm font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={guardandoLicenciaModal}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-60 cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  {guardandoLicenciaModal ? "Guardando..." : "Guardar"}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 

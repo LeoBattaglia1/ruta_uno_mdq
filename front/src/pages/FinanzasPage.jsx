@@ -10,11 +10,13 @@ import {
   Pencil,
   Plus,
   Scale,
+  Search,
   Truck,
   Wrench,
   X,
 } from "lucide-react";
 import { apiRequest } from "../api/client";
+import BuscadorProveedor from "../components/BuscadorProveedor";
 
 function hoyISO() {
   const ahora = new Date();
@@ -261,6 +263,7 @@ function prorratearSeleccionServices(
 const EMPTY_ORDEN_PAGO = {
   modo: "GASTO",
   consumo_id: null,
+  proveedor_modo: "SIN_PROVEEDOR", // "SIN_PROVEEDOR" | "CATALOGO" | "OTRO"
   proveedor_id: "",
   camion_id: "",
   fecha: hoyISO(),
@@ -382,6 +385,7 @@ export default function FinanzasPage() {
     () => new Map(proveedores.map((p) => [Number(p.id), p])),
     [proveedores],
   );
+
   const mapaChoferes = useMemo(
     () =>
       new Map(
@@ -486,6 +490,7 @@ export default function FinanzasPage() {
         ...EMPTY_ORDEN_PAGO,
         modo: "COMBUSTIBLE",
         consumo_id: consumo.id,
+        proveedor_modo: consumo.proveedor_id ? "CATALOGO" : "SIN_PROVEEDOR",
         proveedor_id: consumo.proveedor_id ? String(consumo.proveedor_id) : "",
         camion_id: consumo.camion_id ? String(consumo.camion_id) : "",
         fecha: toFechaISO(consumo.fecha) || hoyISO(),
@@ -788,6 +793,7 @@ export default function FinanzasPage() {
       return {
         ...prev,
         camion_id: refService.camion_id ? String(refService.camion_id) : "",
+        proveedor_modo: refService.proveedor_id ? "CATALOGO" : "SIN_PROVEEDOR",
         proveedor_id: refService.proveedor_id
           ? String(refService.proveedor_id)
           : "",
@@ -868,8 +874,11 @@ export default function FinanzasPage() {
 
     setGuardandoPago(true);
     try {
-      const esOtros =
-        !formPago.proveedor_id || formPago.proveedor_id === "OTROS";
+      const sinProveedor =
+        formPago.proveedor_modo === "SIN_PROVEEDOR" ||
+        formPago.proveedor_modo === "OTRO" ||
+        !formPago.proveedor_id ||
+        formPago.proveedor_id === "OTROS";
       const extraCheque = [
         formPago.banco ? `Banco: ${formPago.banco}` : null,
         formPago.fecha_vencimiento
@@ -895,7 +904,7 @@ export default function FinanzasPage() {
       await apiRequest("/finanzas/ordenes-pago/completa", {
         method: "POST",
         body: JSON.stringify({
-          proveedor_id: esOtros ? null : Number(formPago.proveedor_id),
+          proveedor_id: sinProveedor ? null : Number(formPago.proveedor_id),
           fecha: formPago.fecha,
           metodo_pago: formPago.metodo_pago,
           numero_referencia: formPago.numero_referencia || null,
@@ -1060,6 +1069,8 @@ export default function FinanzasPage() {
                   ...EMPTY_ORDEN_PAGO,
                   modo: "GASTO",
                   consumo_id: null,
+                  proveedor_modo: "SIN_PROVEEDOR",
+                  proveedor_id: "",
                   services_seleccionados: {},
                 });
                 setModalPagoOpen(true);
@@ -1083,6 +1094,9 @@ export default function FinanzasPage() {
                   ...EMPTY_ORDEN_PAGO,
                   modo: "SERVICE",
                   consumo_id: null,
+                  proveedor_modo: primer?.proveedor_id
+                    ? "CATALOGO"
+                    : "SIN_PROVEEDOR",
                   camion_id: primer?.camion_id ? String(primer.camion_id) : "",
                   proveedor_id: primer?.proveedor_id
                     ? String(primer.proveedor_id)
@@ -1872,25 +1886,59 @@ export default function FinanzasPage() {
                   </div>
                 </>
               ) : (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-600">
                     Proveedor
                   </label>
-                  <select
-                    value={formPago.proveedor_id}
-                    onChange={(e) =>
-                      setFormPago({ ...formPago, proveedor_id: e.target.value })
-                    }
-                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 bg-white"
-                  >
-                    <option value="">Sin proveedor</option>
-                    {proveedores.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.nombre} ({p.rubro})
-                      </option>
-                    ))}
-                    <option value="OTROS">Otros</option>
-                  </select>
+                  {formPago.proveedor_modo === "SIN_PROVEEDOR" ? (
+                    <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl border border-slate-200 bg-slate-50">
+                      <span className="text-sm font-semibold text-slate-700">
+                        Sin proveedor
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFormPago((prev) => ({
+                            ...prev,
+                            proveedor_modo: "CATALOGO",
+                            proveedor_id: "",
+                          }))
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-bold bg-white hover:bg-amber-50 text-amber-900 border border-amber-300 transition cursor-pointer shrink-0"
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                        Buscar proveedor
+                      </button>
+                    </div>
+                  ) : (
+                    <BuscadorProveedor
+                      proveedores={proveedores}
+                      modo={formPago.proveedor_modo}
+                      proveedorId={formPago.proveedor_id}
+                      placeholder="Buscar proveedor o rubro..."
+                      onSelectProveedor={(id) =>
+                        setFormPago((prev) => ({
+                          ...prev,
+                          proveedor_modo: "CATALOGO",
+                          proveedor_id: id,
+                        }))
+                      }
+                      onSelectOtro={() =>
+                        setFormPago((prev) => ({
+                          ...prev,
+                          proveedor_modo: "SIN_PROVEEDOR",
+                          proveedor_id: "",
+                        }))
+                      }
+                      onClear={() =>
+                        setFormPago((prev) => ({
+                          ...prev,
+                          proveedor_modo: "SIN_PROVEEDOR",
+                          proveedor_id: "",
+                        }))
+                      }
+                    />
+                  )}
                 </div>
               )}
 

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import BuscadorProveedor from "../components/BuscadorProveedor";
 import {
   Truck,
   Plus,
@@ -641,11 +642,17 @@ export default function FlotaPage() {
 
   const proveedoresServicio = useMemo(
     () =>
-      proveedores.filter(
-        (p) =>
-          Number(p.activo ?? 1) === 1 &&
-          String(p.rubro || "").toUpperCase() !== "ESTACION_SERVICIO",
-      ),
+      proveedores
+        .filter(
+          (p) =>
+            Number(p.activo ?? 1) === 1 &&
+            String(p.rubro || "").toUpperCase() !== "ESTACION_SERVICIO",
+        )
+        .sort((a, b) =>
+          String(a.nombre || "").localeCompare(String(b.nombre || ""), "es", {
+            sensitivity: "base",
+          }),
+        ),
     [proveedores],
   );
 
@@ -2044,38 +2051,36 @@ export default function FlotaPage() {
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                     Taller / proveedor
                   </label>
-                  <select
-                    value={
-                      formService.proveedor_modo === "OTRO"
-                        ? "__OTRO__"
-                        : formService.proveedor_id
+                  <BuscadorProveedor
+                    proveedores={proveedoresServicio}
+                    modo={formService.proveedor_modo}
+                    proveedorId={formService.proveedor_id}
+                    placeholder="Buscar taller o rubro..."
+                    inputClassName="py-1.5 rounded-xl text-[16px] sm:text-xs"
+                    onSelectProveedor={(id) =>
+                      setFormService((prev) => ({
+                        ...prev,
+                        proveedor_modo: "CATALOGO",
+                        proveedor_id: id,
+                        proveedor_nombre_libre: "",
+                      }))
                     }
-                    onChange={(e) => {
-                      if (e.target.value === "__OTRO__") {
-                        setFormService((prev) => ({
-                          ...prev,
-                          proveedor_modo: "OTRO",
-                          proveedor_id: "",
-                        }));
-                      } else {
-                        setFormService((prev) => ({
-                          ...prev,
-                          proveedor_modo: "CATALOGO",
-                          proveedor_id: e.target.value,
-                          proveedor_nombre_libre: "",
-                        }));
-                      }
-                    }}
-                    className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-[16px] sm:text-xs"
-                  >
-                    <option value="">Seleccionar proveedor...</option>
-                    {proveedoresServicio.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.nombre} ({p.rubro})
-                      </option>
-                    ))}
-                    <option value="__OTRO__">Otro proveedor...</option>
-                  </select>
+                    onSelectOtro={() =>
+                      setFormService((prev) => ({
+                        ...prev,
+                        proveedor_modo: "OTRO",
+                        proveedor_id: "",
+                      }))
+                    }
+                    onClear={() =>
+                      setFormService((prev) => ({
+                        ...prev,
+                        proveedor_modo: "CATALOGO",
+                        proveedor_id: "",
+                        proveedor_nombre_libre: "",
+                      }))
+                    }
+                  />
                 </div>
 
                 <div className="sm:col-span-3">

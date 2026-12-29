@@ -71,6 +71,45 @@ function calcularImporteViaje({
   return Number((subRuta + subFria).toFixed(2));
 }
 
+function calcularKmFacturablesDesdeTramos(tramos = [], cargas = []) {
+  if (!Array.isArray(tramos) || tramos.length < 2) return 0;
+
+  const indicesConCarga = new Set(
+    (Array.isArray(cargas) ? cargas : [])
+      .filter((c) => !c.tipo || String(c.tipo).toUpperCase() === "CARGA")
+      .map((c) => Number(c.tramo_index))
+      .filter((idx) => !Number.isNaN(idx)),
+  );
+
+  const indicesConDescarga = new Set(
+    (Array.isArray(cargas) ? cargas : [])
+      .filter((c) => String(c.tipo || "").toUpperCase() === "DESCARGA")
+      .map((c) => Number(c.tramo_index))
+      .filter((idx) => !Number.isNaN(idx)),
+  );
+
+  let idxInicio = -1;
+  let idxFin = -1;
+
+  tramos.forEach((t, idx) => {
+    const tipo = String(t.tipo_parada || "").toUpperCase();
+    const tieneCarga =
+      tipo === "SALIDA_CARGA" || tipo === "CARGA" || indicesConCarga.has(idx);
+    const tieneDescarga = tipo === "DESCARGA" || indicesConDescarga.has(idx);
+
+    if (tieneCarga && idxInicio === -1) idxInicio = idx;
+    if (tieneDescarga) idxFin = idx;
+  });
+
+  if (idxInicio === -1 || idxFin === -1 || idxFin <= idxInicio) return 0;
+
+  let suma = 0;
+  for (let i = idxInicio + 1; i <= idxFin; i++) {
+    suma += Number(tramos[i]?.km_tramo) || 0;
+  }
+  return Number(suma.toFixed(2));
+}
+
 async function obtenerResumenViaje(conn, viajeId) {
   const [[row]] = await conn.query(
     `SELECT
@@ -386,6 +425,7 @@ export const crearViaje = async (req, res) => {
       chofer_id,
       numero_orden,
       kilometros_totales,
+      km_facturables,
       km_zona_fria,
       km_ruta_general,
       tipo_cobro,
@@ -421,6 +461,13 @@ export const crearViaje = async (req, res) => {
         ? Number(kilometros_totales) || 0
         : await calcularKmTotalesDesdeTramos(conn, recorrido);
 
+    const kmFacturablesFinal =
+      km_facturables !== "" &&
+      km_facturables !== undefined &&
+      km_facturables !== null
+        ? Math.max(0, Number(km_facturables) || 0)
+        : calcularKmFacturablesDesdeTramos(recorrido, cargas);
+
     const kmFriaFinal =
       km_zona_fria !== "" && km_zona_fria != null
         ? Math.min(kmCalculados, Math.max(0, Number(km_zona_fria) || 0))
@@ -429,7 +476,7 @@ export const crearViaje = async (req, res) => {
     const kmRutaFinal =
       km_ruta_general !== "" && km_ruta_general != null
         ? Math.max(0, Number(km_ruta_general) || 0)
-        : Math.max(0, Number((kmCalculados - kmFriaFinal).toFixed(2)));
+        : Math.max(0, Number((kmFacturablesFinal - kmFriaFinal).toFixed(2)));
 
     const totalLitrosCargados = Array.isArray(cargas)
       ? cargas
@@ -475,6 +522,7 @@ export const crearViaje = async (req, res) => {
         chofer_id,
         numero_orden,
         kilometros_totales,
+        km_facturables,
         km_zona_fria,
         km_ruta_general,
         tipo_cobro,
@@ -484,7 +532,7 @@ export const crearViaje = async (req, res) => {
         precio_metro_cubico,
         estado,
         observaciones
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
       [
         fecha_inicio_viaje,
@@ -494,6 +542,7 @@ export const crearViaje = async (req, res) => {
         Number(chofer_id),
         numero_orden?.trim() || null,
         kmCalculados,
+        kmFacturablesFinal,
         kmFriaFinal,
         kmRutaFinal,
         tipoCobroFinal,
@@ -555,7 +604,7 @@ export const crearViaje = async (req, res) => {
       meta?.cliente_nombre || null,
       meta?.camion_patente ? `Camión ${meta.camion_patente}` : null,
       meta?.chofer_nombre ? `Chofer ${meta.chofer_nombre}` : null,
-      `${kmCalculados} km`,
+      `${kmFacturablesFinal} km fact. / ${kmCalculados} km tot.`,
       `$${importeFinal}`,
       prefacturaId ? `Prefactura #${prefacturaId}` : null,
     ]
@@ -606,6 +655,7 @@ export const actualizarViaje = async (req, res) => {
       chofer_id,
       numero_orden,
       kilometros_totales,
+      km_facturables,
       km_zona_fria,
       km_ruta_general,
       tipo_cobro,
@@ -634,9 +684,18 @@ export const actualizarViaje = async (req, res) => {
           ? await calcularKmTotalesDesdeTramos(conn, recorrido)
           : Number(existente.kilometros_totales || 0);
 
+    const kmFacturablesFinal =
+      km_facturables !== "" &&
+      km_facturables !== undefined &&
+      km_facturables !== null
+        ? Math.max(0, Number(km_facturables) || 0)
+        : Array.isArray(recorrido)
+          ? calcularKmFacturablesDesdeTramos(recorrido, cargas || [])
+          : Number(existente.km_facturables ?? kmFinal);
+
     const kmFriaFinal =
       km_zona_fria !== "" && km_zona_fria !== undefined && km_zona_fria !== null
-        ? Math.min(kmFinal, Math.max(0, Number(km_zona_fria) || 0))
+        ? Math.min(kmFacturablesFinal, Math.max(0, Number(km_zona_fria) || 0))
         : Number(existente.km_zona_fria || 0);
 
     const kmRutaFinal =
@@ -644,7 +703,7 @@ export const actualizarViaje = async (req, res) => {
       km_ruta_general !== undefined &&
       km_ruta_general !== null
         ? Math.max(0, Number(km_ruta_general) || 0)
-        : Math.max(0, Number((kmFinal - kmFriaFinal).toFixed(2)));
+        : Math.max(0, Number((kmFacturablesFinal - kmFriaFinal).toFixed(2)));
 
     let totalLitrosCargados = 0;
     if (Array.isArray(cargas)) {
@@ -717,6 +776,7 @@ export const actualizarViaje = async (req, res) => {
         chofer_id = ?,
         numero_orden = ?,
         kilometros_totales = ?,
+        km_facturables = ?,
         km_zona_fria = ?,
         km_ruta_general = ?,
         tipo_cobro = ?,
@@ -744,6 +804,7 @@ export const actualizarViaje = async (req, res) => {
           ? numero_orden?.trim() || null
           : existente.numero_orden,
         kmFinal,
+        kmFacturablesFinal,
         kmFriaFinal,
         kmRutaFinal,
         tipoCobroFinal,
@@ -1095,5 +1156,274 @@ export const actualizarPuntoRecorrido = async (req, res) => {
     res
       .status(500)
       .json({ error: err.message || "Error al actualizar el punto del viaje" });
+  }
+};
+
+export const listarDistancias = async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `
+      SELECT
+        d.id,
+        d.ubicacion_origen_id,
+        d.ubicacion_destino_id,
+        d.km_totales,
+        d.km_zona_fria,
+        d.observaciones,
+        d.updated_at,
+        uo.nombre AS origen_nombre,
+        uo.localidad AS origen_localidad,
+        ud.nombre AS destino_nombre,
+        ud.localidad AS destino_localidad
+      FROM distancias d
+      INNER JOIN ubicaciones uo ON uo.id = d.ubicacion_origen_id
+      INNER JOIN ubicaciones ud ON ud.id = d.ubicacion_destino_id
+      ORDER BY uo.nombre ASC, ud.nombre ASC
+      `,
+    );
+    res.json(rows);
+  } catch (err) {
+    res
+      .status(500)
+      .json({ error: err.message || "Error al listar distancias" });
+  }
+};
+
+export const guardarDistancia = async (req, res) => {
+  try {
+    const origenId = Number(req.body?.ubicacion_origen_id);
+    const destinoId = Number(req.body?.ubicacion_destino_id);
+    const kmTotales = Number(req.body?.km_totales);
+    const kmZonaFriaRaw =
+      req.body?.km_zona_fria === "" || req.body?.km_zona_fria == null
+        ? 0
+        : Number(req.body?.km_zona_fria);
+    const observaciones =
+      req.body?.observaciones != null
+        ? String(req.body.observaciones).trim() || null
+        : null;
+    const esSugerido = req.body?.es_sugerido === true;
+
+    if (!origenId || !destinoId) {
+      return res
+        .status(400)
+        .json({ error: "Origen y destino son obligatorios" });
+    }
+    if (origenId === destinoId) {
+      return res
+        .status(400)
+        .json({ error: "El origen y el destino deben ser distintos" });
+    }
+    if (Number.isNaN(kmTotales) || kmTotales < 0) {
+      return res.status(400).json({
+        error: "Los km totales deben ser un número mayor o igual a 0",
+      });
+    }
+
+    const kmZonaFria = Number.isNaN(kmZonaFriaRaw)
+      ? 0
+      : Math.min(kmTotales, Math.max(0, kmZonaFriaRaw));
+
+    const [ubRows] = await pool.query(
+      "SELECT id, nombre FROM ubicaciones WHERE id IN (?, ?)",
+      [origenId, destinoId],
+    );
+    if (ubRows.length < 2) {
+      return res
+        .status(404)
+        .json({ error: "Alguna de las ubicaciones no existe" });
+    }
+
+    const [[existente]] = await pool.query(
+      `SELECT id, km_totales, km_zona_fria
+       FROM distancias
+       WHERE ubicacion_origen_id = ? AND ubicacion_destino_id = ?
+       LIMIT 1`,
+      [origenId, destinoId],
+    );
+
+    if (existente) {
+      return res.status(409).json({
+        error:
+          "Ya existe una distancia guardada entre estos dos puntos. Usá editar para actualizarla.",
+        distancia_existente: existente,
+      });
+    }
+
+    if (esSugerido) {
+      return res.status(400).json({
+        error:
+          "Confirmá o editá la distancia sugerida antes de guardarla en el catálogo.",
+      });
+    }
+
+    const [ins] = await pool.query(
+      `
+      INSERT INTO distancias (
+        ubicacion_origen_id,
+        ubicacion_destino_id,
+        km_totales,
+        km_zona_fria,
+        observaciones
+      ) VALUES (?, ?, ?, ?, ?)
+      `,
+      [
+        origenId,
+        destinoId,
+        Number(kmTotales.toFixed(2)),
+        Number(kmZonaFria.toFixed(2)),
+        observaciones,
+      ],
+    );
+
+    const [[registro]] = await pool.query(
+      `
+      SELECT
+        d.*,
+        uo.nombre AS origen_nombre,
+        ud.nombre AS destino_nombre
+      FROM distancias d
+      INNER JOIN ubicaciones uo ON uo.id = d.ubicacion_origen_id
+      INNER JOIN ubicaciones ud ON ud.id = d.ubicacion_destino_id
+      WHERE d.id = ?
+      `,
+      [ins.insertId],
+    );
+
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "distancias",
+      registroId: registro.id,
+      accion: "CREAR",
+      detalle: `Distancia ${registro.origen_nombre} -> ${registro.destino_nombre}: ${registro.km_totales} km (fría: ${registro.km_zona_fria} km)`,
+    });
+
+    res.status(201).json(registro);
+  } catch (err) {
+    if (err?.code === "ER_DUP_ENTRY") {
+      return res.status(409).json({
+        error: "Ya existe una distancia guardada entre estos dos puntos.",
+      });
+    }
+    res
+      .status(500)
+      .json({ error: err.message || "Error al guardar distancia" });
+  }
+};
+
+export const actualizarDistancia = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [[actual]] = await pool.query(
+      "SELECT * FROM distancias WHERE id = ?",
+      [id],
+    );
+    if (!actual) {
+      return res.status(404).json({ error: "Distancia no encontrada" });
+    }
+
+    const kmTotales =
+      req.body?.km_totales !== undefined && req.body?.km_totales !== ""
+        ? Number(req.body.km_totales)
+        : Number(actual.km_totales);
+    if (Number.isNaN(kmTotales) || kmTotales < 0) {
+      return res.status(400).json({
+        error: "Los km totales deben ser un número mayor o igual a 0",
+      });
+    }
+
+    const kmZonaFriaRaw =
+      req.body?.km_zona_fria !== undefined && req.body?.km_zona_fria !== ""
+        ? Number(req.body.km_zona_fria)
+        : Number(actual.km_zona_fria || 0);
+    const kmZonaFria = Number.isNaN(kmZonaFriaRaw)
+      ? 0
+      : Math.min(kmTotales, Math.max(0, kmZonaFriaRaw));
+
+    const observaciones =
+      req.body?.observaciones !== undefined
+        ? String(req.body.observaciones).trim() || null
+        : actual.observaciones;
+
+    await pool.query(
+      `
+      UPDATE distancias
+      SET km_totales = ?, km_zona_fria = ?, observaciones = ?
+      WHERE id = ?
+      `,
+      [
+        Number(kmTotales.toFixed(2)),
+        Number(kmZonaFria.toFixed(2)),
+        observaciones,
+        id,
+      ],
+    );
+
+    const [[registro]] = await pool.query(
+      `
+      SELECT
+        d.*,
+        uo.nombre AS origen_nombre,
+        ud.nombre AS destino_nombre
+      FROM distancias d
+      INNER JOIN ubicaciones uo ON uo.id = d.ubicacion_origen_id
+      INNER JOIN ubicaciones ud ON ud.id = d.ubicacion_destino_id
+      WHERE d.id = ?
+      `,
+      [id],
+    );
+
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "distancias",
+      registroId: registro.id,
+      accion: "EDITAR",
+      detalle: `Distancia ${registro.origen_nombre} -> ${registro.destino_nombre}: ${registro.km_totales} km (fría: ${registro.km_zona_fria} km)`,
+    });
+
+    res.json(registro);
+  } catch (err) {
+    res
+      .status(500)
+      .json({ error: err.message || "Error al actualizar distancia" });
+  }
+};
+
+export const eliminarDistancia = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [[existente]] = await pool.query(
+      `
+      SELECT
+        d.id,
+        uo.nombre AS origen_nombre,
+        ud.nombre AS destino_nombre
+      FROM distancias d
+      LEFT JOIN ubicaciones uo ON uo.id = d.ubicacion_origen_id
+      LEFT JOIN ubicaciones ud ON ud.id = d.ubicacion_destino_id
+      WHERE d.id = ?
+      `,
+      [id],
+    );
+
+    if (!existente) {
+      return res.status(404).json({ error: "Distancia no encontrada" });
+    }
+
+    await pool.query("DELETE FROM distancias WHERE id = ?", [id]);
+
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "distancias",
+      registroId: Number(id),
+      accion: "ELIMINAR",
+      detalle: `Eliminar distancia ${existente.origen_nombre || id} -> ${existente.destino_nombre || ""}`,
+    });
+
+    res.json({ ok: true, id: Number(id) });
+  } catch (err) {
+    res
+      .status(500)
+      .json({ error: err.message || "Error al eliminar distancia" });
   }
 };

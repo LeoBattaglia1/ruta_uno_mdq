@@ -13,8 +13,13 @@ import {
   actualizarProveedor,
   cambiarEstadoProveedor,
   actualizarUbicacion,
+  actualizarEstacionCliente,
   cambiarEstadoUbicacion,
   eliminarUbicacion,
+  obtenerPreciosViaje,
+  guardarPreciosViaje,
+  obtenerSeguroFlota,
+  guardarSeguroFlota,
 } from "../controllers/catalogos.controller.js";
 
 const router = Router();
@@ -39,4 +44,13 @@ router.put("/ubicaciones/:id", actualizarUbicacion);
 router.patch("/ubicaciones/:id/estado", cambiarEstadoUbicacion);
 router.delete("/ubicaciones/:id", eliminarUbicacion);
 
+router.get("/precios-viaje", obtenerPreciosViaje);
+router.put("/precios-viaje", guardarPreciosViaje);
+
+router.get("/seguros-flota", obtenerSeguroFlota);
+router.put("/seguros-flota", guardarSeguroFlota);
+
+router.get("/estaciones-cliente", listarEstacionesCliente);
+router.post("/estaciones-cliente", crearEstacionCliente);
+router.put("/estaciones-cliente/:id", actualizarEstacionCliente);
 export default router;

@@ -759,9 +759,24 @@ export default function ClientesPage() {
       setError(err.message || "No se pudo actualizar el estado del cliente");
     }
   };
-
   const handleEstacionGuardada = async (ubicacionData) => {
     if (!clienteActivo) return;
+
+    const nombreSincronizado = String(
+      ubicacionData?.nombre || estacionEditando?.nombre_estacion || "",
+    ).trim();
+
+    const bodyBase = {
+      cliente_id: clienteActivo.id,
+      ubicacion_id: ubicacionData?.id ?? estacionEditando?.ubicacion_id ?? null,
+      nombre_estacion: nombreSincronizado,
+      cuit_estacion:
+        estacionEditando?.cuit_estacion || clienteActivo.cuit || null,
+      direccion: ubicacionData?.direccion ?? null,
+      localidad: ubicacionData?.localidad ?? null,
+      latitud: ubicacionData?.latitud ?? null,
+      longitud: ubicacionData?.longitud ?? null,
+    };
 
     try {
       if (estacionEditando?.id) {
@@ -769,24 +784,13 @@ export default function ClientesPage() {
           `/catalogos/estaciones-cliente/${estacionEditando.id}`,
           {
             method: "PUT",
-            body: JSON.stringify({
-              cliente_id: clienteActivo.id,
-              ubicacion_id: ubicacionData.id,
-              nombre_estacion: ubicacionData.nombre,
-              cuit_estacion:
-                estacionEditando.cuit_estacion || clienteActivo.cuit || null,
-            }),
+            body: JSON.stringify(bodyBase),
           },
         );
       } else {
         await apiRequest("/catalogos/estaciones-cliente", {
           method: "POST",
-          body: JSON.stringify({
-            cliente_id: clienteActivo.id,
-            ubicacion_id: ubicacionData.id,
-            nombre_estacion: ubicacionData.nombre,
-            cuit_estacion: clienteActivo.cuit || null,
-          }),
+          body: JSON.stringify(bodyBase),
         });
       }
       await cargarDatos();
@@ -794,7 +798,6 @@ export default function ClientesPage() {
       await cargarDatos();
     }
   };
-
   const esSaldoPositivo = resumenCuenta.saldoNeto > 0.01;
   const esSaldoNegativo = resumenCuenta.saldoNeto < -0.01;
   const esChequeCobro = ["CHEQUE", "ECHEQ"].includes(

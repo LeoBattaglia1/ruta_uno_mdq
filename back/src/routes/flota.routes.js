@@ -4,17 +4,20 @@ import {
   crearCamion,
   actualizarCamion,
   renovarVencimientoCamion,
+  listarCisternas,
+  crearCisterna,
+  actualizarCisterna,
   listarChoferes,
   crearChofer,
   listarNovedadesChofer,
   crearNovedadChofer,
   listarServices,
   crearService,
+  actualizarService,
+  eliminarService,
   listarConsumos,
   crearConsumo,
-  actualizarService,
   actualizarConsumo,
-  eliminarService,
   eliminarConsumo,
 } from "../controllers/flota.controller.js";
 
@@ -25,6 +28,10 @@ router.post("/camiones", crearCamion);
 router.put("/camiones/:id", actualizarCamion);
 router.post("/camiones/:id/renovar-vencimiento", renovarVencimientoCamion);
 
+router.get("/cisternas", listarCisternas);
+router.post("/cisternas", crearCisterna);
+router.put("/cisternas/:id", actualizarCisterna);
+
 router.get("/choferes", listarChoferes);
 router.post("/choferes", crearChofer);
 
@@ -34,11 +41,11 @@ router.post("/novedades", crearNovedadChofer);
 
 router.get("/services", listarServices);
 router.post("/services", crearService);
+router.put("/services/:id", actualizarService);
+router.delete("/services/:id", eliminarService);
 
 router.get("/consumos", listarConsumos);
 router.post("/consumos", crearConsumo);
-router.put("/services/:id", actualizarService);
-router.delete("/services/:id", eliminarService);
 router.put("/consumos/:id", actualizarConsumo);
 router.delete("/consumos/:id", eliminarConsumo);
 

@@ -1,13 +1,7 @@
 import pool from "../config/db.js";
 import { registrarAuditoria } from "./auth.controller.js";
 
-const CAMPO_VENCIMIENTO_POR_TIPO = {
-  VTV: "vencimiento_vtv",
-  SEGURO: "vencimiento_seguro",
-  HABILITACION: "vencimiento_habilitacion",
-};
-
-const METODOS_PAGO_OP = new Set(["TRANSFERENCIA", "ECHEQ", "EFECTIVO"]);
+const OBJETIVOS_VALIDOS = new Set(["CAMION", "CISTERNA"]);
 
 function normalizarPagado(body, fallback = 0) {
   if (
@@ -29,21 +23,13 @@ function normalizarComputaIva(valor, fallback = 1) {
   return Number(valor) ? 1 : 0;
 }
 
-async function resolverProveedorGenericoId(conn) {
-  const [[existente]] = await conn.query(
-    "SELECT id FROM proveedores WHERE LOWER(nombre) = 'otros' LIMIT 1",
-  );
-  if (existente?.id) return Number(existente.id);
-
-  const [[cualquiera]] = await conn.query(
-    "SELECT id FROM proveedores ORDER BY id ASC LIMIT 1",
-  );
-  if (cualquiera?.id) return Number(cualquiera.id);
-
-  const [insertado] = await conn.query(
-    "INSERT INTO proveedores (nombre, rubro, activo) VALUES ('Otros', 'OTRO', 1)",
-  );
-  return Number(insertado.insertId);
+function normalizarObjetivo(valor, observaciones = "") {
+  const up = String(valor || "")
+    .trim()
+    .toUpperCase();
+  if (OBJETIVOS_VALIDOS.has(up)) return up;
+  if (/cisterna/i.test(String(observaciones || ""))) return "CISTERNA";
+  return "CAMION";
 }
 
 async function resolverProveedorIdLibre(
@@ -88,13 +74,30 @@ async function resolverProveedorIdLibre(
   return { provIdNum, proveedorCreado, provLibreInput };
 }
 
+const SELECT_CAMION_BASE = `
+  SELECT
+    cm.*,
+    ci.id AS cisterna_id,
+    ci.patente AS cisterna_patente,
+    ci.marca_modelo AS cisterna_marca_modelo,
+    ci.anio AS cisterna_anio,
+    ci.capacidad_litros AS cisterna_capacidad_litros,
+    ci.vencimiento_vtv AS cisterna_vencimiento_vtv,
+    ci.vencimiento_habilitacion AS cisterna_vencimiento_habilitacion,
+    ci.estado AS cisterna_estado
+  FROM camiones cm
+  LEFT JOIN cisternas ci ON ci.camion_id = cm.id
+`;
+
 export const listarCamiones = async (req, res) => {
   try {
     const incluirInactivos = req.query.incluirInactivos === "1";
-    const whereSql = incluirInactivos ? "" : "WHERE activo = 1";
+    const whereSql = incluirInactivos ? "" : "WHERE cm.activo = 1";
 
     const [rows] = await pool.query(
-      `SELECT * FROM camiones ${whereSql} ORDER BY COALESCE(marca_modelo, patente), patente`,
+      `${SELECT_CAMION_BASE}
+       ${whereSql}
+       ORDER BY COALESCE(cm.marca_modelo, cm.patente), cm.patente`,
     );
     res.json(rows);
   } catch (err) {
@@ -111,8 +114,6 @@ export const crearCamion = async (req, res) => {
       anio,
       kilometros_actuales,
       vencimiento_vtv,
-      vencimiento_seguro,
-      vencimiento_habilitacion,
     } = req.body;
 
     if (!String(patente || "").trim()) {
@@ -123,8 +124,8 @@ export const crearCamion = async (req, res) => {
 
     const [result] = await pool.query(
       `INSERT INTO camiones
-       (patente, marca_modelo, anio, kilometros_actuales, vencimiento_vtv, vencimiento_seguro, vencimiento_habilitacion, activo)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+       (patente, marca_modelo, anio, kilometros_actuales, vencimiento_vtv, activo)
+       VALUES (?, ?, ?, ?, ?, 1)`,
       [
         patenteFinal,
         marca_modelo?.trim() || null,
@@ -133,8 +134,6 @@ export const crearCamion = async (req, res) => {
           ? Number(kilometros_actuales)
           : 0,
         vencimiento_vtv || null,
-        vencimiento_seguro || null,
-        vencimiento_habilitacion || null,
       ],
     );
 
@@ -148,9 +147,10 @@ export const crearCamion = async (req, res) => {
         .join(" · "),
     });
 
-    const [[creado]] = await pool.query("SELECT * FROM camiones WHERE id = ?", [
-      result.insertId,
-    ]);
+    const [[creado]] = await pool.query(
+      `${SELECT_CAMION_BASE} WHERE cm.id = ?`,
+      [result.insertId],
+    );
     res.status(201).json(creado);
   } catch (err) {
     if (err?.code === "ER_DUP_ENTRY") {
@@ -181,8 +181,6 @@ export const actualizarCamion = async (req, res) => {
       anio,
       kilometros_actuales,
       vencimiento_vtv,
-      vencimiento_seguro,
-      vencimiento_habilitacion,
       activo,
     } = req.body;
 
@@ -206,8 +204,6 @@ export const actualizarCamion = async (req, res) => {
          anio = ?,
          kilometros_actuales = ?,
          vencimiento_vtv = ?,
-         vencimiento_seguro = ?,
-         vencimiento_habilitacion = ?,
          activo = ?
        WHERE id = ?`,
       [
@@ -228,12 +224,6 @@ export const actualizarCamion = async (req, res) => {
         vencimiento_vtv !== undefined
           ? vencimiento_vtv || null
           : existente.vencimiento_vtv,
-        vencimiento_seguro !== undefined
-          ? vencimiento_seguro || null
-          : existente.vencimiento_seguro,
-        vencimiento_habilitacion !== undefined
-          ? vencimiento_habilitacion || null
-          : existente.vencimiento_habilitacion,
         activoFinal,
         id,
       ],
@@ -255,7 +245,7 @@ export const actualizarCamion = async (req, res) => {
     });
 
     const [[actualizado]] = await pool.query(
-      "SELECT * FROM camiones WHERE id = ?",
+      `${SELECT_CAMION_BASE} WHERE cm.id = ?`,
       [id],
     );
     res.json(actualizado);
@@ -275,155 +265,145 @@ export const actualizarCamion = async (req, res) => {
 export const renovarVencimientoCamion = async (req, res) => {
   const { id } = req.params;
   const {
-    tipo,
+    tipo = "VTV",
     nueva_fecha,
     fecha_pago,
-    importe,
-    proveedor_id,
-    metodo_pago = "TRANSFERENCIA",
-    numero_referencia,
-    observaciones,
+    importe = 0,
+    importe_neto,
+    iva_monto,
+    importe_total,
     computa_iva,
+    metodo_pago = "TRANSFERENCIA",
+    numero_referencia = null,
+    observaciones = null,
   } = req.body;
 
-  const tipoNorm = String(tipo || "")
-    .trim()
-    .toUpperCase();
-  const columnaVenc = CAMPO_VENCIMIENTO_POR_TIPO[tipoNorm];
-
-  if (!columnaVenc) {
-    return res.status(400).json({
-      error: "Tipo de vencimiento inválido (VTV, SEGURO o HABILITACION)",
-    });
+  const tipoNorm = String(tipo || "VTV").toUpperCase();
+  if (!["VTV", "HABILITACION"].includes(tipoNorm)) {
+    return res
+      .status(400)
+      .json({ error: "Tipo de vencimiento inválido (VTV o HABILITACION)" });
   }
   if (!nueva_fecha) {
     return res.status(400).json({ error: "La nueva fecha es obligatoria" });
-  }
-
-  const importeNum = importe !== "" && importe != null ? Number(importe) : 0;
-  if (Number.isNaN(importeNum) || importeNum < 0) {
-    return res.status(400).json({ error: "Importe inválido" });
   }
 
   const conn = await pool.getConnection();
   let enTransaccion = false;
   try {
     const [[camion]] = await conn.query("SELECT * FROM camiones WHERE id = ?", [
-      id,
+      Number(id),
     ]);
     if (!camion) {
       return res.status(404).json({ error: "Camión no encontrado" });
     }
 
-    const metodoNorm = String(metodo_pago || "TRANSFERENCIA")
-      .trim()
-      .toUpperCase();
-    const metodoFinal = METODOS_PAGO_OP.has(metodoNorm)
-      ? metodoNorm
-      : "TRANSFERENCIA";
-
-    const refFinal =
-      metodoFinal === "ECHEQ" ? numero_referencia?.trim() || null : null;
-
-    const fechaPagoFinal = fecha_pago || new Date().toISOString().slice(0, 10);
-    const concepto = `Renovación ${tipoNorm} · ${camion.patente}`;
-    const obsFinal =
-      [concepto, observaciones?.trim() || ""].filter(Boolean).join(" · ") ||
-      null;
-
     await conn.beginTransaction();
     enTransaccion = true;
 
-    await conn.query(`UPDATE camiones SET ${columnaVenc} = ? WHERE id = ?`, [
-      nueva_fecha,
-      Number(id),
-    ]);
+    if (tipoNorm === "VTV") {
+      await conn.query("UPDATE camiones SET vencimiento_vtv = ? WHERE id = ?", [
+        nueva_fecha,
+        Number(id),
+      ]);
+      await conn.query(
+        "UPDATE cisternas SET vencimiento_vtv = ? WHERE camion_id = ?",
+        [nueva_fecha, Number(id)],
+      );
+    } else {
+      await conn.query(
+        "UPDATE cisternas SET vencimiento_habilitacion = ? WHERE camion_id = ?",
+        [nueva_fecha, Number(id)],
+      );
+    }
 
-    let compraGastoId = null;
-    let ordenPagoId = null;
+    const totalNum =
+      importe_total !== undefined && importe_total !== null
+        ? Number(importe_total) || 0
+        : Number(importe) || 0;
 
-    if (importeNum > 0) {
-      const proveedorIdFinal = proveedor_id
-        ? Number(proveedor_id)
-        : await resolverProveedorGenericoId(conn);
+    if (totalNum > 0) {
+      const fechaOp = fecha_pago || new Date().toISOString().slice(0, 10);
+      const computaIvaFinal = normalizarComputaIva(computa_iva, 1);
+      const ivaNum =
+        computaIvaFinal === 0
+          ? 0
+          : iva_monto !== undefined && iva_monto !== null
+            ? Number(iva_monto) || 0
+            : Number((totalNum - totalNum / 1.21).toFixed(2));
+      const netoNum =
+        importe_neto !== undefined && importe_neto !== null
+          ? Number(importe_neto) || 0
+          : Number((totalNum - ivaNum).toFixed(2));
 
-      const computaIvaFinal = normalizarComputaIva(computa_iva, 0);
+      const metodoFinal = ["TRANSFERENCIA", "ECHEQ", "EFECTIVO"].includes(
+        String(metodo_pago || "").toUpperCase(),
+      )
+        ? String(metodo_pago).toUpperCase()
+        : "TRANSFERENCIA";
 
-      const [cgRes] = await conn.query(
+      const refFinal =
+        metodoFinal === "ECHEQ" ? numero_referencia?.trim() || null : null;
+      const conceptoFinal = `Renovación ${tipoNorm} · ${camion.patente}`;
+      const nroOrdenFinal = `OP-${tipoNorm}-${Date.now()}`;
+
+      // 1) compras_gastos (con las columnas exactas de finanzas.controller.js)
+      const [resCompra] = await conn.query(
         `INSERT INTO compras_gastos
-         (proveedor_id, camion_id, fecha, tipo_comprobante, concepto, importe_neto, iva_monto, importe_total, estado_pago, computa_iva)
-         VALUES (?, ?, ?, ?, ?, ?, 0.00, ?, 'PAGADA', ?)`,
+         (proveedor_id, camion_id, fecha, tipo_comprobante, numero_comprobante, concepto, importe_neto, iva_monto, importe_total, estado_pago, computa_iva)
+         VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'PAGADA', ?)`,
         [
-          proveedorIdFinal,
           Number(id),
-          fechaPagoFinal,
+          fechaOp,
           tipoNorm,
-          concepto,
-          importeNum,
-          importeNum,
+          refFinal,
+          conceptoFinal,
+          netoNum,
+          ivaNum,
+          totalNum,
           computaIvaFinal,
         ],
       );
-      compraGastoId = cgRes.insertId;
 
-      const numeroOrden = `OP-REN-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-      const [opRes] = await conn.query(
+      // 2) ordenes_pago (numero_referencia guarda el N° de ECHEQ)
+      const [resOp] = await conn.query(
         `INSERT INTO ordenes_pago
          (proveedor_id, numero_orden, fecha, metodo_pago, numero_referencia, importe_total, observaciones)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (NULL, ?, ?, ?, ?, ?, ?)`,
         [
-          proveedorIdFinal,
-          numeroOrden,
-          fechaPagoFinal,
+          nroOrdenFinal,
+          fechaOp,
           metodoFinal,
           refFinal,
-          importeNum,
-          obsFinal,
+          totalNum,
+          observaciones?.trim() || conceptoFinal,
         ],
       );
-      ordenPagoId = opRes.insertId;
 
-      try {
-        await conn.query(
-          `INSERT INTO orden_pago_items (orden_pago_id, compra_gasto_id, importe_abonado)
-           VALUES (?, ?, ?)`,
-          [ordenPagoId, compraGastoId, importeNum],
-        );
-      } catch (errItem) {
-        if (errItem?.code !== "ER_NO_SUCH_TABLE") {
-          throw errItem;
-        }
-      }
+      // 3) orden_pago_items vinculando ambas
+      await conn.query(
+        `INSERT INTO orden_pago_items (orden_pago_id, compra_gasto_id, service_id, importe_abonado)
+         VALUES (?, ?, NULL, ?)`,
+        [resOp.insertId, resCompra.insertId, totalNum],
+      );
     }
 
     await registrarAuditoria(conn, {
       usuarioId: req.user?.id,
       tabla: "camiones",
       registroId: Number(id),
-      accion: "EDITAR",
-      detalle: [
-        `Renovar ${tipoNorm}`,
-        camion.patente,
-        `Hasta ${nueva_fecha}`,
-        importeNum > 0 ? `$${importeNum}` : null,
-      ]
-        .filter(Boolean)
-        .join(" · "),
+      accion: "RENOVAR_VENCIMIENTO",
+      detalle: `${tipoNorm} · ${camion.patente} · ${nueva_fecha}`,
     });
 
     await conn.commit();
     enTransaccion = false;
 
-    const [[camionActualizado]] = await conn.query(
-      "SELECT * FROM camiones WHERE id = ?",
+    const [[actualizado]] = await conn.query(
+      `${SELECT_CAMION_BASE} WHERE cm.id = ?`,
       [Number(id)],
     );
-
-    res.status(200).json({
-      camion: camionActualizado,
-      compra_gasto_id: compraGastoId,
-      orden_pago_id: ordenPagoId,
-    });
+    res.json({ ok: true, camion: actualizado });
   } catch (err) {
     if (enTransaccion) await conn.rollback();
     console.error("[renovarVencimientoCamion]", err);
@@ -432,6 +412,191 @@ export const renovarVencimientoCamion = async (req, res) => {
       .json({ error: err.message || "Error al renovar vencimiento" });
   } finally {
     conn.release();
+  }
+};
+export const listarCisternas = async (_req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT ci.*, cm.patente AS camion_patente, cm.marca_modelo AS camion_marca_modelo
+       FROM cisternas ci
+       INNER JOIN camiones cm ON cm.id = ci.camion_id
+       ORDER BY ci.patente`,
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error("[listarCisternas]", err);
+    res.status(500).json({ error: err.message || "Error al listar cisternas" });
+  }
+};
+
+export const crearCisterna = async (req, res) => {
+  try {
+    const {
+      camion_id,
+      patente,
+      marca_modelo,
+      anio,
+      capacidad_litros,
+      vencimiento_vtv,
+      vencimiento_habilitacion,
+      estado,
+    } = req.body;
+
+    if (!camion_id) {
+      return res
+        .status(400)
+        .json({ error: "Debés seleccionar el camión asignado" });
+    }
+    if (!String(patente || "").trim()) {
+      return res
+        .status(400)
+        .json({ error: "La patente de la cisterna es obligatoria" });
+    }
+    const litrosNum = Number(capacidad_litros);
+    if (Number.isNaN(litrosNum) || litrosNum <= 0) {
+      return res
+        .status(400)
+        .json({ error: "La capacidad en litros debe ser mayor a 0" });
+    }
+
+    const patenteFinal = String(patente).trim().toUpperCase();
+    const estadoFinal = ["ACTIVA", "TALLER", "BAJA"].includes(
+      String(estado || "ACTIVA").toUpperCase(),
+    )
+      ? String(estado || "ACTIVA").toUpperCase()
+      : "ACTIVA";
+
+    const [result] = await pool.query(
+      `INSERT INTO cisternas
+       (camion_id, patente, marca_modelo, anio, capacidad_litros, vencimiento_vtv, vencimiento_habilitacion, estado)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        Number(camion_id),
+        patenteFinal,
+        marca_modelo?.trim() || null,
+        anio !== "" && anio != null ? Number(anio) : null,
+        litrosNum,
+        vencimiento_vtv || null,
+        vencimiento_habilitacion || null,
+        estadoFinal,
+      ],
+    );
+
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "cisternas",
+      registroId: result.insertId,
+      accion: "CREAR",
+      detalle: ["Crear cisterna", patenteFinal, `Camión #${camion_id}`].join(
+        " · ",
+      ),
+    });
+
+    const [[creada]] = await pool.query(
+      "SELECT * FROM cisternas WHERE id = ?",
+      [result.insertId],
+    );
+    res.status(201).json(creada);
+  } catch (err) {
+    if (err?.code === "ER_DUP_ENTRY") {
+      return res.status(409).json({
+        error:
+          "Ya existe una cisterna con esa patente o el camión ya tiene cisterna asignada",
+      });
+    }
+    console.error("[crearCisterna]", err);
+    res.status(500).json({ error: err.message || "Error al crear cisterna" });
+  }
+};
+
+export const actualizarCisterna = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [[existente]] = await pool.query(
+      "SELECT * FROM cisternas WHERE id = ?",
+      [id],
+    );
+    if (!existente) {
+      return res.status(404).json({ error: "Cisterna no encontrada" });
+    }
+
+    const {
+      camion_id,
+      patente,
+      marca_modelo,
+      anio,
+      capacidad_litros,
+      vencimiento_vtv,
+      vencimiento_habilitacion,
+      estado,
+    } = req.body;
+
+    const camionIdFinal = camion_id ? Number(camion_id) : existente.camion_id;
+    const patenteFinal =
+      patente !== undefined
+        ? String(patente).trim().toUpperCase()
+        : existente.patente;
+    const litrosNum =
+      capacidad_litros !== undefined && capacidad_litros !== ""
+        ? Number(capacidad_litros)
+        : existente.capacidad_litros;
+
+    const estadoFinal = ["ACTIVA", "TALLER", "BAJA"].includes(
+      String(estado || existente.estado).toUpperCase(),
+    )
+      ? String(estado || existente.estado).toUpperCase()
+      : existente.estado;
+
+    await pool.query(
+      `UPDATE cisternas
+       SET camion_id = ?, patente = ?, marca_modelo = ?, anio = ?, capacidad_litros = ?, vencimiento_vtv = ?, vencimiento_habilitacion = ?, estado = ?
+       WHERE id = ?`,
+      [
+        camionIdFinal,
+        patenteFinal,
+        marca_modelo !== undefined
+          ? marca_modelo?.trim() || null
+          : existente.marca_modelo,
+        anio !== undefined
+          ? anio !== "" && anio != null
+            ? Number(anio)
+            : null
+          : existente.anio,
+        litrosNum,
+        vencimiento_vtv !== undefined
+          ? vencimiento_vtv || null
+          : existente.vencimiento_vtv,
+        vencimiento_habilitacion !== undefined
+          ? vencimiento_habilitacion || null
+          : existente.vencimiento_habilitacion,
+        estadoFinal,
+        Number(id),
+      ],
+    );
+
+    await registrarAuditoria(pool, {
+      usuarioId: req.user?.id,
+      tabla: "cisternas",
+      registroId: Number(id),
+      accion: "EDITAR",
+      detalle: ["Editar cisterna", patenteFinal].join(" · "),
+    });
+
+    const [[actualizada]] = await pool.query(
+      "SELECT * FROM cisternas WHERE id = ?",
+      [Number(id)],
+    );
+    res.json(actualizada);
+  } catch (err) {
+    if (err?.code === "ER_DUP_ENTRY") {
+      return res.status(409).json({
+        error: "Patente duplicada o camión ya asignado a otra cisterna",
+      });
+    }
+    console.error("[actualizarCisterna]", err);
+    res
+      .status(500)
+      .json({ error: err.message || "Error al actualizar cisterna" });
   }
 };
 
@@ -552,7 +717,11 @@ export const listarServices = async (_req, res) => {
     const [rows] = await pool.query(
       `${SELECT_SERVICE_BASE} ORDER BY s.fecha DESC, s.id DESC`,
     );
-    res.json(rows);
+    const enriquecidas = rows.map((r) => ({
+      ...r,
+      objetivo: normalizarObjetivo(r.objetivo, r.observaciones),
+    }));
+    res.json(enriquecidas);
   } catch (err) {
     console.error("[listarServices]", err);
     res.status(500).json({ error: err.message || "Error al listar services" });
@@ -566,6 +735,7 @@ export const crearService = async (req, res) => {
     proveedor_nombre_libre,
     fecha,
     tipo,
+    objetivo,
     kilometros,
     proximo_service_km,
     detalle,
@@ -621,6 +791,7 @@ export const crearService = async (req, res) => {
   const tipoNorm = String(tipo || "")
     .trim()
     .toUpperCase();
+  const objetivoNorm = normalizarObjetivo(objetivo, observaciones);
 
   const conn = await pool.getConnection();
   let enTransaccion = false;
@@ -637,7 +808,10 @@ export const crearService = async (req, res) => {
       );
 
     const detalleLimpio = String(detalle).trim();
-    const obsLimpia = observaciones?.trim() || null;
+    const obsBase = observaciones?.trim() || "";
+    const obsFinal = obsBase.startsWith("[Objetivo:")
+      ? obsBase
+      : [`[Objetivo: ${objetivoNorm}]`, obsBase].filter(Boolean).join(" · ");
 
     const [result] = await conn.query(
       `INSERT INTO services
@@ -648,14 +822,14 @@ export const crearService = async (req, res) => {
         provIdNum,
         fecha,
         tipoNorm,
-        kmNum,
-        proxKmNum,
+        objetivoNorm === "CISTERNA" ? null : kmNum,
+        objetivoNorm === "CISTERNA" ? null : proxKmNum,
         detalleLimpio,
         netoNum,
         ivaNum,
         totalNum,
         computaIvaFinal,
-        obsLimpia,
+        obsFinal || null,
       ],
     );
     const insertId = result.insertId;
@@ -673,6 +847,7 @@ export const crearService = async (req, res) => {
       detalle: [
         "Service",
         cm?.patente ? `Camión ${cm.patente}` : null,
+        objetivoNorm,
         tipoNorm,
         detalleLimpio,
         `$${totalNum}`,
@@ -691,6 +866,7 @@ export const crearService = async (req, res) => {
 
     res.status(201).json({
       ...(creado || { id: insertId }),
+      objetivo: objetivoNorm,
       proveedor_nombre:
         creado?.proveedor_nombre ||
         proveedorCreado?.nombre ||
@@ -715,6 +891,7 @@ export const actualizarService = async (req, res) => {
     proveedor_nombre_libre,
     fecha,
     tipo,
+    objetivo,
     kilometros,
     proximo_service_km,
     detalle,
@@ -753,6 +930,10 @@ export const actualizarService = async (req, res) => {
 
     const tipoNorm =
       tipo !== undefined ? String(tipo).trim().toUpperCase() : existente.tipo;
+    const objetivoNorm = normalizarObjetivo(
+      objetivo,
+      observaciones ?? existente.observaciones,
+    );
     const detalleLimpio =
       detalle !== undefined ? String(detalle).trim() : existente.detalle;
 
@@ -761,17 +942,21 @@ export const actualizarService = async (req, res) => {
     }
 
     const kmFinal =
-      kilometros !== undefined
-        ? kilometros !== "" && kilometros != null
-          ? Number(kilometros)
-          : null
-        : existente.kilometros;
+      objetivoNorm === "CISTERNA"
+        ? null
+        : kilometros !== undefined
+          ? kilometros !== "" && kilometros != null
+            ? Number(kilometros)
+            : null
+          : existente.kilometros;
     const proxKmFinal =
-      proximo_service_km !== undefined
-        ? proximo_service_km !== "" && proximo_service_km != null
-          ? Number(proximo_service_km)
-          : null
-        : existente.proximo_service_km;
+      objetivoNorm === "CISTERNA"
+        ? null
+        : proximo_service_km !== undefined
+          ? proximo_service_km !== "" && proximo_service_km != null
+            ? Number(proximo_service_km)
+            : null
+          : existente.proximo_service_km;
 
     if (kmFinal != null && proxKmFinal != null && proxKmFinal < kmFinal) {
       return res.status(400).json({
@@ -817,10 +1002,17 @@ export const actualizarService = async (req, res) => {
       importe_neto !== undefined && importe_neto !== "" && importe_neto != null
         ? Number(importe_neto) || 0
         : Number((totalFinal - ivaFinal).toFixed(2));
-    const obsFinal =
+
+    const obsBase =
       observaciones !== undefined
-        ? observaciones?.trim() || null
-        : existente.observaciones;
+        ? observaciones?.trim() || ""
+        : String(existente.observaciones || "").replace(
+            /^\[Objetivo:[^\]]+\]\s*·?\s*/i,
+            "",
+          );
+    const obsFinal = [`[Objetivo: ${objetivoNorm}]`, obsBase]
+      .filter(Boolean)
+      .join(" · ");
 
     await conn.query(
       `UPDATE services
@@ -838,7 +1030,7 @@ export const actualizarService = async (req, res) => {
         ivaFinal,
         totalFinal,
         computaIvaFinal,
-        obsFinal,
+        obsFinal || null,
         Number(id),
       ],
     );
@@ -850,6 +1042,7 @@ export const actualizarService = async (req, res) => {
       accion: "EDITAR",
       detalle: [
         "Editar service",
+        objetivoNorm,
         tipoNorm,
         detalleLimpio,
         `$${Number(totalFinal || 0)}`,
@@ -868,6 +1061,7 @@ export const actualizarService = async (req, res) => {
 
     res.json({
       ...(actualizado || { id: Number(id) }),
+      objetivo: objetivoNorm,
       proveedor_creado: proveedorCreado,
     });
   } catch (err) {

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import BuscadorProveedor from "../components/BuscadorProveedor";
 import {
   Fuel,
@@ -16,6 +16,7 @@ import {
   Wrench,
   MessageSquarePlus,
   CheckCircle2,
+  Search,
 } from "lucide-react";
 import { apiRequest } from "../api/client";
 
@@ -181,6 +182,18 @@ function PuntoAlerta({ titila, estado }) {
   return <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${color}`} />;
 }
 
+function etiquetaUnidad(unidad) {
+  if (!unidad) return "";
+  const patente = unidad.patente || unidad.dominio || `#${unidad.id}`;
+  return unidad.marca_modelo ? `${unidad.marca_modelo} (${patente})` : patente;
+}
+
+function nombreCompletoChofer(ch) {
+  return (
+    `${ch?.nombre || ""} ${ch?.apellido || ""}`.trim() || `Chofer #${ch?.id}`
+  );
+}
+
 function crearFormCombustibleInicial(camionId = "", choferId = "") {
   return {
     camion_id: camionId ? String(camionId) : "",
@@ -211,9 +224,15 @@ function crearFormChoferInicial(choferId = "") {
   };
 }
 
-function crearFormMantenimientoInicial(camionId = "", tipo = "SERVICE") {
+function crearFormMantenimientoInicial(
+  unidadId = "",
+  tipo = "SERVICE",
+  objetivo = "CAMION",
+) {
   return {
-    camion_id: camionId ? String(camionId) : "",
+    objetivo, // "CAMION" | "CISTERNA"
+    camion_id: objetivo === "CAMION" && unidadId ? String(unidadId) : "",
+    cisterna_id: objetivo === "CISTERNA" && unidadId ? String(unidadId) : "",
     tipo,
     fecha: hoyISO(),
     proveedor_modo: "CATALOGO",
@@ -230,7 +249,10 @@ function crearFormMantenimientoInicial(camionId = "", tipo = "SERVICE") {
 }
 
 export default function DashboardPage() {
+  const navigate = useNavigate();
+
   const [camiones, setCamiones] = useState([]);
+  const [cisternas, setCisternas] = useState([]);
   const [choferes, setChoferes] = useState([]);
   const [clientes, setClientes] = useState([]);
   const [estaciones, setEstaciones] = useState([]);
@@ -261,19 +283,22 @@ export default function DashboardPage() {
   const [guardandoMant, setGuardandoMant] = useState(false);
   const [errorMant, setErrorMant] = useState("");
 
-  // Modal Choferes
+  // Modal Choferes + Buscador predictivo
   const [modalChoferOpen, setModalChoferOpen] = useState(false);
   const [formChofer, setFormChofer] = useState(() => crearFormChoferInicial());
+  const [busquedaChofer, setBusquedaChofer] = useState("");
+  const [mostrarListaChoferes, setMostrarListaChoferes] = useState(false);
   const [mostrarObsChofer, setMostrarObsChofer] = useState(false);
   const [guardandoChofer, setGuardandoChofer] = useState(false);
   const [errorChofer, setErrorChofer] = useState("");
+  const choferDropdownRef = useRef(null);
 
-  // Modal Pago / Renovación exclusiva de alerta
+  // Modal Pago / Renovación exclusiva de alerta (VTV Camiones / VTV Cisterna)
   const [modalAlertaOpen, setModalAlertaOpen] = useState(false);
-  const [alertaTipo, setAlertaTipo] = useState("VTV");
+  const [alertaTipo, setAlertaTipo] = useState("VTV_CAMION");
   const [alertaCandidatos, setAlertaCandidatos] = useState([]);
   const [formAlerta, setFormAlerta] = useState({
-    camion_id: "",
+    unidad_id: "",
     nueva_fecha: "",
     fecha_pago: hoyISO(),
     importe: "",
@@ -289,9 +314,10 @@ export default function DashboardPage() {
     setLoading(true);
     setError("");
     try {
-      const [cms, chs, clis, ests, provs, srvs, compras, ordenes, vjs] =
+      const [cms, cists, chs, clis, ests, provs, srvs, compras, ordenes, vjs] =
         await Promise.all([
           apiRequest("/flota/camiones").catch(() => []),
+          apiRequest("/flota/cisternas").catch(() => []),
           apiRequest("/flota/choferes").catch(() => []),
           apiRequest("/catalogos/clientes").catch(() => []),
           apiRequest("/catalogos/estaciones-cliente").catch(() => []),
@@ -302,6 +328,7 @@ export default function DashboardPage() {
           apiRequest("/viajes").catch(() => []),
         ]);
       setCamiones(Array.isArray(cms) ? cms : []);
+      setCisternas(Array.isArray(cists) ? cists : []);
       setChoferes(Array.isArray(chs) ? chs : []);
       setClientes(Array.isArray(clis) ? clis : []);
       setEstaciones(Array.isArray(ests) ? ests : []);
@@ -321,25 +348,69 @@ export default function DashboardPage() {
     cargarDatos();
   }, []);
 
+  useEffect(() => {
+    if (!mostrarListaChoferes) return;
+    const onClickFuera = (e) => {
+      if (
+        choferDropdownRef.current &&
+        !choferDropdownRef.current.contains(e.target)
+      ) {
+        setMostrarListaChoferes(false);
+      }
+    };
+    document.addEventListener("mousedown", onClickFuera);
+    return () => document.removeEventListener("mousedown", onClickFuera);
+  }, [mostrarListaChoferes]);
+
   const camionesActivos = useMemo(
-    () => camiones.filter((c) => Number(c.activo ?? 1) === 1),
+    () =>
+      camiones.filter((c) => {
+        if (Number(c.activo ?? 1) !== 1) return false;
+        const tipo = String(c.tipo || c.categoria || "").toUpperCase();
+        return !tipo.includes("CISTERNA");
+      }),
     [camiones],
   );
 
-  const choferesActivos = useMemo(
-    () => choferes.filter((c) => Number(c.activo ?? 1) === 1),
+  const cisternasActivas = useMemo(() => {
+    const desdeEndpoint = cisternas.filter((c) => Number(c.activo ?? 1) === 1);
+    if (desdeEndpoint.length > 0) return desdeEndpoint;
+    return camiones.filter((c) => {
+      if (Number(c.activo ?? 1) !== 1) return false;
+      const tipo = String(c.tipo || c.categoria || "").toUpperCase();
+      return tipo.includes("CISTERNA");
+    });
+  }, [cisternas, camiones]);
+
+  const choferesActivosOrdenados = useMemo(
+    () =>
+      choferes
+        .filter((c) => Number(c.activo ?? 1) === 1)
+        .sort((a, b) =>
+          nombreCompletoChofer(a).localeCompare(nombreCompletoChofer(b), "es", {
+            sensitivity: "base",
+          }),
+        ),
     [choferes],
   );
 
+  const choferesFiltrados = useMemo(() => {
+    const q = busquedaChofer.trim().toLowerCase();
+    if (!q) return choferesActivosOrdenados;
+    return choferesActivosOrdenados.filter((ch) =>
+      nombreCompletoChofer(ch).toLowerCase().includes(q),
+    );
+  }, [choferesActivosOrdenados, busquedaChofer]);
+
   const choferHabitualPorCamion = useMemo(() => {
     const mapa = new Map();
-    for (const ch of choferesActivos) {
+    for (const ch of choferesActivosOrdenados) {
       if (ch.camion_habitual_id && !mapa.has(Number(ch.camion_habitual_id))) {
         mapa.set(Number(ch.camion_habitual_id), Number(ch.id));
       }
     }
     return mapa;
-  }, [choferesActivos]);
+  }, [choferesActivosOrdenados]);
 
   const proveedorPorClienteId = useMemo(() => {
     const mapa = new Map();
@@ -374,6 +445,7 @@ export default function DashboardPage() {
         ),
     [proveedores],
   );
+
   const desgloseIvaMant = useMemo(
     () =>
       calcularDesgloseIva(
@@ -384,7 +456,7 @@ export default function DashboardPage() {
     [formMant.costo, formMant.condicion_iva, formMant.iva_porcentaje_otro],
   );
 
-  // Alerta de pagos pendientes con proveedores (servicios, mantenimientos y compras/gastos)
+  // Alerta de pagos pendientes con proveedores
   const alertaProveedores = useMemo(() => {
     const porService = new Map();
     const porCompra = new Map();
@@ -447,21 +519,23 @@ export default function DashboardPage() {
     };
   }, [services, comprasGastos, ordenesPago]);
 
-  const alertasFlota = useMemo(() => {
-    const buildGrupo = (campo) => {
+  const alertasVtv = useMemo(() => {
+    const buildGrupo = (unidades, esCisterna) => {
       const enAlerta = [];
       let hayVencido = false;
       let hayProximo = false;
 
-      for (const cm of camionesActivos) {
-        const ev = evaluarVencimiento(cm[campo]);
+      for (const u of unidades) {
+        const fechaRaw = u.vencimiento_vtv ?? u.vtv_vencimiento ?? null;
+        const ev = evaluarVencimiento(fechaRaw);
         if (ev.estado === "vencido") hayVencido = true;
         if (ev.estado === "proximo") hayProximo = true;
         if (ev.estado === "vencido" || ev.estado === "proximo") {
           enAlerta.push({
-            id: cm.id,
-            patente: cm.patente,
-            fechaActual: cm[campo] ? String(cm[campo]).slice(0, 10) : "",
+            id: u.id,
+            patente: u.patente || u.dominio || `#${u.id}`,
+            esCisterna,
+            fechaActual: fechaRaw ? String(fechaRaw).slice(0, 10) : "",
             ...ev,
           });
         }
@@ -477,20 +551,19 @@ export default function DashboardPage() {
     };
 
     return {
-      vtv: buildGrupo("vencimiento_vtv"),
-      seguro: buildGrupo("vencimiento_seguro"),
-      habilitacion: buildGrupo("vencimiento_habilitacion"),
+      camiones: buildGrupo(camionesActivos, false),
+      cisternas: buildGrupo(cisternasActivas, true),
     };
-  }, [camionesActivos]);
+  }, [camionesActivos, cisternasActivas]);
 
   const alertasLicencias = useMemo(() => {
     const items = [];
-    for (const ch of choferesActivos) {
+    for (const ch of choferesActivosOrdenados) {
       const ev = evaluarVencimiento(ch.vencimiento_licencia);
       if (ev.estado === "vencido" || ev.estado === "proximo") {
         items.push({
           id: ch.id,
-          nombre: `${ch.nombre || ""} ${ch.apellido || ""}`.trim(),
+          nombre: nombreCompletoChofer(ch),
           ...ev,
         });
       }
@@ -504,31 +577,7 @@ export default function DashboardPage() {
           ? "proximo"
           : "ok",
     };
-  }, [choferesActivos]);
-
-  const resumenMes = useMemo(() => {
-    const mes = mesActualISO();
-    let litros = 0;
-
-    for (const v of viajes) {
-      const refMes = String(
-        v.fecha_inicio_viaje || v.fecha_fin_viaje || "",
-      ).slice(0, 7);
-      if (refMes !== mes) continue;
-
-      if (v.total_litros != null) {
-        litros += Number(v.total_litros) || 0;
-      } else if (Array.isArray(v.cargas)) {
-        for (const c of v.cargas) {
-          if (!c.tipo || String(c.tipo).toUpperCase() === "CARGA") {
-            litros += Number(c.litros) || 0;
-          }
-        }
-      }
-    }
-
-    return { litros: Number(litros.toFixed(2)) };
-  }, [viajes]);
+  }, [choferesActivosOrdenados]);
 
   const viajesActivosYProgramados = useMemo(() => {
     return viajes
@@ -736,6 +785,7 @@ export default function DashboardPage() {
       crearFormMantenimientoInicial(
         primerCamion ? String(primerCamion.id) : "",
         "SERVICE",
+        "CAMION",
       ),
     );
     setMostrarObsMant(false);
@@ -743,11 +793,32 @@ export default function DashboardPage() {
     setModalMantOpen(true);
   };
 
+  const handleCambiarObjetivoMant = (nuevoObjetivo) => {
+    setFormMant((prev) => {
+      if (nuevoObjetivo === "CAMION") {
+        const defecto =
+          prev.camion_id ||
+          (camionesActivos[0] ? String(camionesActivos[0].id) : "");
+        return { ...prev, objetivo: "CAMION", camion_id: defecto };
+      }
+      const defecto =
+        prev.cisterna_id ||
+        (cisternasActivas[0] ? String(cisternasActivas[0].id) : "");
+      return { ...prev, objetivo: "CISTERNA", cisterna_id: defecto };
+    });
+  };
+
   const handleGuardarMantenimiento = async (e) => {
     e.preventDefault();
     setErrorMant("");
-    if (!formMant.camion_id) {
-      setErrorMant("Seleccioná un camión");
+
+    const esCisterna = formMant.objetivo === "CISTERNA";
+    const unidadId = esCisterna ? formMant.cisterna_id : formMant.camion_id;
+
+    if (!unidadId) {
+      setErrorMant(
+        esCisterna ? "Seleccioná una cisterna" : "Seleccioná un camión",
+      );
       return;
     }
 
@@ -773,7 +844,9 @@ export default function DashboardPage() {
       const creado = await apiRequest("/flota/services", {
         method: "POST",
         body: JSON.stringify({
-          camion_id: Number(formMant.camion_id),
+          objetivo: esCisterna ? "CISTERNA" : "CAMION",
+          camion_id: esCisterna ? null : Number(formMant.camion_id),
+          cisterna_id: esCisterna ? Number(formMant.cisterna_id) : null,
           tipo: formMant.tipo,
           fecha: formMant.fecha || hoyISO(),
           proveedor_id:
@@ -784,11 +857,11 @@ export default function DashboardPage() {
             ? formMant.proveedor_nombre_libre.trim() || null
             : null,
           kilometros:
-            esService && formMant.kilometros
+            !esCisterna && esService && formMant.kilometros
               ? Number(formMant.kilometros)
               : null,
           proximo_service_km:
-            esService && formMant.proximo_service_km
+            !esCisterna && esService && formMant.proximo_service_km
               ? Number(formMant.proximo_service_km)
               : null,
           detalle: formMant.detalle.trim(),
@@ -817,8 +890,8 @@ export default function DashboardPage() {
       setModalMantOpen(false);
       setAvisoOk(
         esService
-          ? "Service registrado correctamente."
-          : "Mantenimiento / reparación registrado correctamente.",
+          ? `Service de ${esCisterna ? "cisterna" : "camión"} registrado correctamente.`
+          : `Mantenimiento / reparación de ${esCisterna ? "cisterna" : "camión"} registrado correctamente.`,
       );
       await cargarDatos();
     } catch (err) {
@@ -829,10 +902,9 @@ export default function DashboardPage() {
   };
 
   const abrirModalChofer = () => {
-    const primerChofer = choferesActivos[0] || null;
-    setFormChofer(
-      crearFormChoferInicial(primerChofer ? String(primerChofer.id) : ""),
-    );
+    setFormChofer(crearFormChoferInicial(""));
+    setBusquedaChofer("");
+    setMostrarListaChoferes(false);
     setMostrarObsChofer(false);
     setErrorChofer("");
     setModalChoferOpen(true);
@@ -842,7 +914,7 @@ export default function DashboardPage() {
     e.preventDefault();
     setErrorChofer("");
     if (!formChofer.chofer_id) {
-      setErrorChofer("Seleccioná un chofer");
+      setErrorChofer("Seleccioná un chofer del buscador");
       return;
     }
 
@@ -887,7 +959,7 @@ export default function DashboardPage() {
     setAlertaTipo(tipo);
     setAlertaCandidatos(grupo.items);
     setFormAlerta({
-      camion_id: String(primero.id),
+      unidad_id: String(primero.id),
       nueva_fecha: primero.fechaActual || "",
       fecha_pago: hoyISO(),
       importe: "",
@@ -902,36 +974,46 @@ export default function DashboardPage() {
 
   const handleConfirmarPagoAlerta = async (e) => {
     e.preventDefault();
-    if (!formAlerta.camion_id) return;
+    if (!formAlerta.unidad_id) return;
     setErrorAlerta("");
     setGuardandoAlerta(true);
+
+    const esCisterna = alertaTipo === "VTV_CISTERNA";
 
     try {
       const importeNum =
         formAlerta.importe !== "" ? Number(formAlerta.importe) : 0;
 
-      const resp = await apiRequest(
-        `/flota/camiones/${formAlerta.camion_id}/renovar-vencimiento`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            tipo: alertaTipo,
-            nueva_fecha: formAlerta.nueva_fecha,
-            fecha_pago: formAlerta.fecha_pago || hoyISO(),
-            importe: importeNum,
-            metodo_pago: formAlerta.metodo_pago,
-            numero_referencia:
-              formAlerta.metodo_pago === "ECHEQ"
-                ? formAlerta.numero_referencia.trim() || null
-                : null,
-            observaciones: mostrarObsAlerta
-              ? formAlerta.observaciones.trim() || null
-              : null,
-          }),
-        },
-      );
+      const endpoint = esCisterna
+        ? `/flota/cisternas/${formAlerta.unidad_id}/renovar-vencimiento`
+        : `/flota/camiones/${formAlerta.unidad_id}/renovar-vencimiento`;
 
-      if (resp?.camion) {
+      const resp = await apiRequest(endpoint, {
+        method: "POST",
+        body: JSON.stringify({
+          tipo: "VTV",
+          objetivo: esCisterna ? "CISTERNA" : "CAMION",
+          nueva_fecha: formAlerta.nueva_fecha,
+          fecha_pago: formAlerta.fecha_pago || hoyISO(),
+          importe: importeNum,
+          metodo_pago: formAlerta.metodo_pago,
+          numero_referencia:
+            formAlerta.metodo_pago === "ECHEQ"
+              ? formAlerta.numero_referencia.trim() || null
+              : null,
+          observaciones: mostrarObsAlerta
+            ? formAlerta.observaciones.trim() || null
+            : null,
+        }),
+      });
+
+      if (esCisterna && resp?.cisterna) {
+        setCisternas((prev) =>
+          prev.map((c) =>
+            Number(c.id) === Number(resp.cisterna.id) ? resp.cisterna : c,
+          ),
+        );
+      } else if (!esCisterna && resp?.camion) {
         setCamiones((prev) =>
           prev.map((c) =>
             Number(c.id) === Number(resp.camion.id) ? resp.camion : c,
@@ -943,13 +1025,17 @@ export default function DashboardPage() {
 
       setModalAlertaOpen(false);
       setAvisoOk(
-        `${alertaTipo} actualizada y ${importeNum > 0 ? "registrada como PAGADA." : "sin movimiento de caja."}`,
+        `${esCisterna ? "VTV Cisterna" : "VTV Camiones"} actualizada y ${importeNum > 0 ? "registrada como PAGADA." : "sin movimiento de caja."}`,
       );
     } catch (err) {
       setErrorAlerta(err.message || "No se pudo registrar el pago");
     } finally {
       setGuardandoAlerta(false);
     }
+  };
+
+  const irAFinanzasModal = (abrirModal) => {
+    navigate("/finanzas", { state: { abrirModal } });
   };
 
   return (
@@ -1050,10 +1136,12 @@ export default function DashboardPage() {
             <div className="space-y-2.5">
               <button
                 type="button"
-                disabled={!alertasFlota.vtv.puedePagar}
-                onClick={() => abrirModalAlerta("VTV", alertasFlota.vtv)}
+                disabled={!alertasVtv.camiones.puedePagar}
+                onClick={() =>
+                  abrirModalAlerta("VTV_CAMION", alertasVtv.camiones)
+                }
                 className={`w-full text-left p-3 rounded-2xl bg-white/95 border shadow-2xs space-y-1 transition ${
-                  alertasFlota.vtv.puedePagar
+                  alertasVtv.camiones.puedePagar
                     ? "border-amber-300 hover:bg-amber-50/60 cursor-pointer"
                     : "border-emerald-200/80 cursor-default"
                 }`}
@@ -1062,17 +1150,17 @@ export default function DashboardPage() {
                   <div className="flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 text-sky-600 shrink-0" />
                     <span className="text-xs font-bold text-slate-800">
-                      VTV Flota ({alertasFlota.vtv.items.length})
+                      VTV Camiones ({alertasVtv.camiones.items.length})
                     </span>
                   </div>
                   <PuntoAlerta
-                    titila={alertasFlota.vtv.titila}
-                    estado={alertasFlota.vtv.estado}
+                    titila={alertasVtv.camiones.titila}
+                    estado={alertasVtv.camiones.estado}
                   />
                 </div>
-                {alertasFlota.vtv.items.length > 0 ? (
+                {alertasVtv.camiones.items.length > 0 ? (
                   <div className="pl-6 space-y-0.5 text-[11px]">
-                    {alertasFlota.vtv.items.map((item) => (
+                    {alertasVtv.camiones.items.map((item) => (
                       <p key={item.id} className={item.textClass}>
                         {item.patente}: {item.texto}
                       </p>
@@ -1087,10 +1175,12 @@ export default function DashboardPage() {
 
               <button
                 type="button"
-                disabled={!alertasFlota.seguro.puedePagar}
-                onClick={() => abrirModalAlerta("SEGURO", alertasFlota.seguro)}
+                disabled={!alertasVtv.cisternas.puedePagar}
+                onClick={() =>
+                  abrirModalAlerta("VTV_CISTERNA", alertasVtv.cisternas)
+                }
                 className={`w-full text-left p-3 rounded-2xl bg-white/95 border shadow-2xs space-y-1 transition ${
-                  alertasFlota.seguro.puedePagar
+                  alertasVtv.cisternas.puedePagar
                     ? "border-amber-300 hover:bg-amber-50/60 cursor-pointer"
                     : "border-emerald-200/80 cursor-default"
                 }`}
@@ -1099,56 +1189,17 @@ export default function DashboardPage() {
                   <div className="flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0" />
                     <span className="text-xs font-bold text-slate-800">
-                      Seguro Flota ({alertasFlota.seguro.items.length})
+                      VTV Cisterna ({alertasVtv.cisternas.items.length})
                     </span>
                   </div>
                   <PuntoAlerta
-                    titila={alertasFlota.seguro.titila}
-                    estado={alertasFlota.seguro.estado}
+                    titila={alertasVtv.cisternas.titila}
+                    estado={alertasVtv.cisternas.estado}
                   />
                 </div>
-                {alertasFlota.seguro.items.length > 0 ? (
+                {alertasVtv.cisternas.items.length > 0 ? (
                   <div className="pl-6 space-y-0.5 text-[11px]">
-                    {alertasFlota.seguro.items.map((item) => (
-                      <p key={item.id} className={item.textClass}>
-                        {item.patente}: {item.texto}
-                      </p>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="pl-6 text-[11px] text-emerald-700 font-semibold">
-                    Todo al día
-                  </p>
-                )}
-              </button>
-
-              <button
-                type="button"
-                disabled={!alertasFlota.habilitacion.puedePagar}
-                onClick={() =>
-                  abrirModalAlerta("HABILITACION", alertasFlota.habilitacion)
-                }
-                className={`w-full text-left p-3 rounded-2xl bg-white/95 border shadow-2xs space-y-1 transition ${
-                  alertasFlota.habilitacion.puedePagar
-                    ? "border-amber-300 hover:bg-amber-50/60 cursor-pointer"
-                    : "border-emerald-200/80 cursor-default"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span className="text-xs font-bold text-slate-800">
-                      Habilitación ({alertasFlota.habilitacion.items.length})
-                    </span>
-                  </div>
-                  <PuntoAlerta
-                    titila={alertasFlota.habilitacion.titila}
-                    estado={alertasFlota.habilitacion.estado}
-                  />
-                </div>
-                {alertasFlota.habilitacion.items.length > 0 ? (
-                  <div className="pl-6 space-y-0.5 text-[11px]">
-                    {alertasFlota.habilitacion.items.map((item) => (
+                    {alertasVtv.cisternas.items.map((item) => (
                       <p key={item.id} className={item.textClass}>
                         {item.patente}: {item.texto}
                       </p>
@@ -1193,32 +1244,33 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* Bento 3: Litros Transportados */}
-        <Link
-          to="/datos"
-          className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-cyan-500 via-sky-600 to-blue-700 text-white p-5 flex flex-col justify-between shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-lg hover:shadow-sky-500/25"
+        {/* Bento 3: Cargar nueva orden de pago -> Finanzas */}
+        <button
+          type="button"
+          onClick={() => irAFinanzasModal("NuevaOrdenPago")}
+          className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-cyan-500 via-sky-600 to-blue-700 text-white p-5 flex flex-col justify-between text-left shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-lg hover:shadow-sky-500/25 cursor-pointer"
         >
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between w-full">
             <div className="w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center group-hover:scale-110 transition-transform duration-300">
-              <Fuel className="w-5 h-5 text-white" />
+              <PlusCircle className="w-5 h-5 text-white" />
             </div>
             <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-white/20 text-white">
-              Mes
+              Finanzas
             </span>
           </div>
 
-          <div className="mt-6">
+          <div className="mt-6 w-full">
             <p className="text-xs font-bold uppercase tracking-wider text-sky-100">
-              Litros Transportados
+              Egresos
             </p>
-            <div className="flex items-end justify-between mt-1">
-              <p className="text-3xl font-extrabold tracking-tight">
-                {resumenMes.litros.toLocaleString("es-AR")} L
+            <div className="flex items-end justify-between mt-1 gap-2">
+              <p className="text-xl font-extrabold tracking-tight leading-snug">
+                Cargar nueva orden de pago
               </p>
-              <ArrowRight className="w-5 h-5 text-white/90 group-hover:translate-x-1.5 transition-transform" />
+              <ArrowRight className="w-5 h-5 text-white/90 group-hover:translate-x-1.5 transition-transform shrink-0" />
             </div>
           </div>
-        </Link>
+        </button>
 
         {/* Bento 4: Choferes */}
         <div className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-500 via-teal-600 to-cyan-700 text-white p-5 flex flex-col justify-between shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-lg hover:shadow-teal-500/25">
@@ -1248,64 +1300,69 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* Bento 5: Alerta de Proveedores */}
-        <Link
-          to="/proveedores"
-          className={`group relative overflow-hidden rounded-3xl text-white p-5 flex flex-col justify-between shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-lg ${
-            alertaProveedores.hayPendientes
-              ? "bg-gradient-to-br from-rose-600 via-red-600 to-amber-700 hover:shadow-rose-500/30"
-              : "bg-gradient-to-br from-emerald-600 via-teal-600 to-emerald-700 hover:shadow-emerald-500/25"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <div className="w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center group-hover:scale-110 transition-transform duration-300">
-              {alertaProveedores.hayPendientes ? (
+        {/* Bento 5: Alerta de Proveedores -> Finanzas (si hay pendientes) */}
+        {alertaProveedores.hayPendientes ? (
+          <button
+            type="button"
+            onClick={() => irAFinanzasModal("PagarService")}
+            className="group relative overflow-hidden rounded-3xl text-white p-5 flex flex-col justify-between text-left shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-lg bg-gradient-to-br from-rose-600 via-red-600 to-amber-700 hover:shadow-rose-500/30 cursor-pointer"
+          >
+            <div className="flex items-center justify-between w-full">
+              <div className="w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center group-hover:scale-110 transition-transform duration-300">
                 <AlertTriangle className="w-5 h-5 text-white animate-pulse" />
-              ) : (
-                <CheckCircle2 className="w-5 h-5 text-white" />
-              )}
+              </div>
+              <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-white/20 text-white">
+                Finanzas
+              </span>
             </div>
-            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-white/20 text-white">
-              Proveedores
-            </span>
-          </div>
 
-          <div className="mt-5">
-            {alertaProveedores.hayPendientes ? (
-              <>
-                <p className="text-xs font-bold uppercase tracking-wider text-rose-100">
-                  Pago pendiente
-                </p>
-                <div className="flex items-end justify-between mt-1 gap-2">
-                  <div>
-                    <p className="text-xl font-extrabold tracking-tight leading-tight">
-                      {formatearMoneda(alertaProveedores.totalPendiente)}
-                    </p>
-                    <p className="text-[11px] text-rose-100 font-semibold mt-0.5">
-                      {alertaProveedores.cantidadProveedores}{" "}
-                      {alertaProveedores.cantidadProveedores === 1
-                        ? "proveedor"
-                        : "proveedores"}
-                    </p>
-                  </div>
-                  <ArrowRight className="w-5 h-5 text-white/90 group-hover:translate-x-1.5 transition-transform shrink-0" />
-                </div>
-              </>
-            ) : (
-              <>
-                <p className="text-xs font-bold uppercase tracking-wider text-emerald-100">
-                  Estado de cuenta
-                </p>
-                <div className="flex items-end justify-between mt-1 gap-2">
-                  <p className="text-xl font-extrabold tracking-tight">
-                    Proveedores al día
+            <div className="mt-5 w-full">
+              <p className="text-xs font-bold uppercase tracking-wider text-rose-100">
+                Pago pendiente
+              </p>
+              <div className="flex items-end justify-between mt-1 gap-2">
+                <div>
+                  <p className="text-xl font-extrabold tracking-tight leading-tight">
+                    {formatearMoneda(alertaProveedores.totalPendiente)}
                   </p>
-                  <ArrowRight className="w-5 h-5 text-white/90 group-hover:translate-x-1.5 transition-transform shrink-0" />
+                  <p className="text-[11px] text-rose-100 font-semibold mt-0.5">
+                    {alertaProveedores.cantidadProveedores}{" "}
+                    {alertaProveedores.cantidadProveedores === 1
+                      ? "proveedor"
+                      : "proveedores"}
+                  </p>
                 </div>
-              </>
-            )}
-          </div>
-        </Link>
+                <ArrowRight className="w-5 h-5 text-white/90 group-hover:translate-x-1.5 transition-transform shrink-0" />
+              </div>
+            </div>
+          </button>
+        ) : (
+          <Link
+            to="/proveedores"
+            className="group relative overflow-hidden rounded-3xl text-white p-5 flex flex-col justify-between shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-lg bg-gradient-to-br from-emerald-600 via-teal-600 to-emerald-700 hover:shadow-emerald-500/25"
+          >
+            <div className="flex items-center justify-between">
+              <div className="w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center group-hover:scale-110 transition-transform duration-300">
+                <CheckCircle2 className="w-5 h-5 text-white" />
+              </div>
+              <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-white/20 text-white">
+                Proveedores
+              </span>
+            </div>
+
+            <div className="mt-5">
+              <p className="text-xs font-bold uppercase tracking-wider text-emerald-100">
+                Estado de cuenta
+              </p>
+              <div className="flex items-end justify-between mt-1 gap-2">
+                <p className="text-xl font-extrabold tracking-tight">
+                  Proveedores al día
+                </p>
+                <ArrowRight className="w-5 h-5 text-white/90 group-hover:translate-x-1.5 transition-transform shrink-0" />
+              </div>
+            </div>
+          </Link>
+        )}
 
         {/* Bento 6: Viajes Programados y en Proceso */}
         <div className="neuro-surface md:col-span-2 xl:col-span-4 rounded-3xl p-5 sm:p-6">
@@ -1464,9 +1521,7 @@ export default function DashboardPage() {
                     <option value="">Seleccionar camión...</option>
                     {camionesActivos.map((cm) => (
                       <option key={cm.id} value={cm.id}>
-                        {cm.marca_modelo
-                          ? `${cm.marca_modelo} (${cm.patente})`
-                          : cm.patente}
+                        {etiquetaUnidad(cm)}
                       </option>
                     ))}
                   </select>
@@ -1487,9 +1542,9 @@ export default function DashboardPage() {
                     className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white"
                   >
                     <option value="">Sin chofer...</option>
-                    {choferesActivos.map((ch) => (
+                    {choferesActivosOrdenados.map((ch) => (
                       <option key={ch.id} value={ch.id}>
-                        {ch.nombre} {ch.apellido || ""}
+                        {nombreCompletoChofer(ch)}
                       </option>
                     ))}
                   </select>
@@ -1737,6 +1792,7 @@ export default function DashboardPage() {
                 </div>
               )}
 
+              {/* Solapa 1: Tipo de trabajo */}
               <div className="flex gap-2 p-1 rounded-2xl bg-slate-100">
                 <button
                   type="button"
@@ -1766,31 +1822,78 @@ export default function DashboardPage() {
                 </button>
               </div>
 
+              {/* Solapa 2: Unidad (Camión / Cisterna) */}
+              <div className="flex gap-2 p-1 rounded-2xl bg-sky-50 border border-sky-200/70">
+                <button
+                  type="button"
+                  onClick={() => handleCambiarObjetivoMant("CAMION")}
+                  className={`flex-1 py-2 rounded-xl font-bold transition cursor-pointer ${
+                    formMant.objetivo === "CAMION"
+                      ? "bg-sky-600 text-white shadow-xs"
+                      : "text-sky-900 hover:bg-sky-100/70"
+                  }`}
+                >
+                  Camión
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCambiarObjetivoMant("CISTERNA")}
+                  className={`flex-1 py-2 rounded-xl font-bold transition cursor-pointer ${
+                    formMant.objetivo === "CISTERNA"
+                      ? "bg-sky-600 text-white shadow-xs"
+                      : "text-sky-900 hover:bg-sky-100/70"
+                  }`}
+                >
+                  Cisterna
+                </button>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Flota / Camión *
+                    {formMant.objetivo === "CISTERNA"
+                      ? "Cisterna *"
+                      : "Camión *"}
                   </label>
-                  <select
-                    required
-                    value={formMant.camion_id}
-                    onChange={(e) =>
-                      setFormMant((prev) => ({
-                        ...prev,
-                        camion_id: e.target.value,
-                      }))
-                    }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white font-semibold"
-                  >
-                    <option value="">Seleccionar camión...</option>
-                    {camionesActivos.map((cm) => (
-                      <option key={cm.id} value={cm.id}>
-                        {cm.marca_modelo
-                          ? `${cm.marca_modelo} (${cm.patente})`
-                          : cm.patente}
-                      </option>
-                    ))}
-                  </select>
+                  {formMant.objetivo === "CISTERNA" ? (
+                    <select
+                      required
+                      value={formMant.cisterna_id}
+                      onChange={(e) =>
+                        setFormMant((prev) => ({
+                          ...prev,
+                          cisterna_id: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white font-semibold"
+                    >
+                      <option value="">Seleccionar cisterna...</option>
+                      {cisternasActivas.map((ci) => (
+                        <option key={ci.id} value={ci.id}>
+                          {etiquetaUnidad(ci)}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <select
+                      required
+                      value={formMant.camion_id}
+                      onChange={(e) =>
+                        setFormMant((prev) => ({
+                          ...prev,
+                          camion_id: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white font-semibold"
+                    >
+                      <option value="">Seleccionar camión...</option>
+                      {camionesActivos.map((cm) => (
+                        <option key={cm.id} value={cm.id}>
+                          {etiquetaUnidad(cm)}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
 
                 <div>
@@ -1971,42 +2074,43 @@ export default function DashboardPage() {
                 </div>
               )}
 
-              {formMant.tipo === "SERVICE" ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Kilómetros del service
-                    </label>
-                    <input
-                      type="number"
-                      value={formMant.kilometros}
-                      onChange={(e) =>
-                        setFormMant((prev) => ({
-                          ...prev,
-                          kilometros: e.target.value,
-                        }))
-                      }
-                      className="w-full px-3 py-2 rounded-2xl border border-slate-200"
-                    />
+              {formMant.objetivo === "CAMION" &&
+                formMant.tipo === "SERVICE" && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Kilómetros del service
+                      </label>
+                      <input
+                        type="number"
+                        value={formMant.kilometros}
+                        onChange={(e) =>
+                          setFormMant((prev) => ({
+                            ...prev,
+                            kilometros: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Próximo service (KM)
+                      </label>
+                      <input
+                        type="number"
+                        value={formMant.proximo_service_km}
+                        onChange={(e) =>
+                          setFormMant((prev) => ({
+                            ...prev,
+                            proximo_service_km: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-2xl border border-slate-200"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Próximo service (KM)
-                    </label>
-                    <input
-                      type="number"
-                      value={formMant.proximo_service_km}
-                      onChange={(e) =>
-                        setFormMant((prev) => ({
-                          ...prev,
-                          proximo_service_km: e.target.value,
-                        }))
-                      }
-                      className="w-full px-3 py-2 rounded-2xl border border-slate-200"
-                    />
-                  </div>
-                </div>
-              ) : null}
+                )}
 
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">
@@ -2093,7 +2197,7 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Modal Choferes */}
+      {/* Modal Choferes (con buscador predictivo ordenado alfabéticamente) */}
       {modalChoferOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-md rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
@@ -2144,28 +2248,78 @@ export default function DashboardPage() {
                 ))}
               </div>
 
-              <div>
+              <div ref={choferDropdownRef} className="relative">
                 <label className="block text-xs font-semibold text-slate-600 mb-1">
                   Chofer *
                 </label>
-                <select
-                  required
-                  value={formChofer.chofer_id}
-                  onChange={(e) =>
-                    setFormChofer((prev) => ({
-                      ...prev,
-                      chofer_id: e.target.value,
-                    }))
-                  }
-                  className="w-full px-3 py-2 rounded-2xl border border-slate-200 bg-white font-semibold"
-                >
-                  <option value="">Seleccionar chofer...</option>
-                  {choferesActivos.map((ch) => (
-                    <option key={ch.id} value={ch.id}>
-                      {ch.nombre} {ch.apellido || ""}
-                    </option>
-                  ))}
-                </select>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={busquedaChofer}
+                    onFocus={() => setMostrarListaChoferes(true)}
+                    onChange={(e) => {
+                      setBusquedaChofer(e.target.value);
+                      setFormChofer((prev) => ({ ...prev, chofer_id: "" }));
+                      setMostrarListaChoferes(true);
+                    }}
+                    placeholder="Escribí para buscar chofer..."
+                    className="w-full pl-9 pr-8 py-2 rounded-2xl border border-slate-200 bg-white font-semibold"
+                  />
+                  {busquedaChofer && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBusquedaChofer("");
+                        setFormChofer((prev) => ({ ...prev, chofer_id: "" }));
+                        setMostrarListaChoferes(true);
+                      }}
+                      className="text-slate-400 hover:text-slate-600 absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                {mostrarListaChoferes && (
+                  <div className="absolute z-20 mt-1 w-full max-h-48 overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-lg divide-y divide-slate-100">
+                    {choferesFiltrados.length === 0 ? (
+                      <p className="px-3.5 py-2.5 text-xs text-slate-400">
+                        No se encontraron choferes.
+                      </p>
+                    ) : (
+                      choferesFiltrados.map((ch) => {
+                        const nombre = nombreCompletoChofer(ch);
+                        const seleccionado =
+                          String(formChofer.chofer_id) === String(ch.id);
+                        return (
+                          <button
+                            key={ch.id}
+                            type="button"
+                            onClick={() => {
+                              setFormChofer((prev) => ({
+                                ...prev,
+                                chofer_id: String(ch.id),
+                              }));
+                              setBusquedaChofer(nombre);
+                              setMostrarListaChoferes(false);
+                            }}
+                            className={`w-full text-left px-3.5 py-2 text-xs font-semibold flex items-center justify-between transition cursor-pointer ${
+                              seleccionado
+                                ? "bg-emerald-50 text-emerald-900"
+                                : "text-slate-700 hover:bg-slate-50"
+                            }`}
+                          >
+                            <span>{nombre}</span>
+                            {seleccionado && (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                            )}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -2311,13 +2465,16 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Modal Pago exclusivo de alerta */}
+      {/* Modal Pago exclusivo de alerta (VTV Camiones / VTV Cisterna) */}
       {modalAlertaOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-amber-50/70">
               <h2 className="text-base font-bold text-slate-800">
-                Renovar y pagar · {alertaTipo}
+                Renovar y pagar ·{" "}
+                {alertaTipo === "VTV_CISTERNA"
+                  ? "VTV Cisterna"
+                  : "VTV Camiones"}
               </h2>
               <button
                 type="button"
@@ -2345,7 +2502,7 @@ export default function DashboardPage() {
                   </label>
                   <select
                     required
-                    value={formAlerta.camion_id}
+                    value={formAlerta.unidad_id}
                     onChange={(e) => {
                       const idSel = e.target.value;
                       const cand = alertaCandidatos.find(
@@ -2353,7 +2510,7 @@ export default function DashboardPage() {
                       );
                       setFormAlerta((prev) => ({
                         ...prev,
-                        camion_id: idSel,
+                        unidad_id: idSel,
                         nueva_fecha: cand?.fechaActual || "",
                       }));
                     }}

@@ -112,6 +112,35 @@ function calcularDiasLicencia(licencia) {
   return Math.floor(diffMs / (1000 * 60 * 60 * 24)) + 1;
 }
 
+function calcularProgresoLicenciaActiva(licencia) {
+  const inicio = parseFechaLocal(licencia?.fecha_inicio);
+  if (!inicio) return null;
+
+  const hoy = new Date();
+  hoy.setHours(0, 0, 0, 0);
+  inicio.setHours(0, 0, 0, 0);
+
+  const diasTomados = Math.max(
+    1,
+    Math.floor((hoy.getTime() - inicio.getTime()) / (1000 * 60 * 60 * 24)) + 1,
+  );
+
+  if (!licencia?.fecha_fin) {
+    return { diasTomados, diasRestantes: null };
+  }
+
+  const fin = parseFechaLocal(licencia.fecha_fin);
+  if (!fin) return { diasTomados, diasRestantes: null };
+  fin.setHours(0, 0, 0, 0);
+
+  const diasRestantes = Math.max(
+    0,
+    Math.floor((fin.getTime() - hoy.getTime()) / (1000 * 60 * 60 * 24)),
+  );
+
+  return { diasTomados, diasRestantes };
+}
+
 function estaDeLicenciaHoy(licencia) {
   const inicio = parseFechaLocal(licencia?.fecha_inicio);
   if (!inicio) return false;
@@ -339,13 +368,11 @@ export default function ChoferesPage() {
   const [errorChofer, setErrorChofer] = useState("");
   const fileInputRef = useRef(null);
 
-  // Acceso directo: modal para editar vencimiento de licencia
   const [choferLicenciaModal, setChoferLicenciaModal] = useState(null);
   const [fechaLicenciaModal, setFechaLicenciaModal] = useState("");
   const [guardandoLicenciaModal, setGuardandoLicenciaModal] = useState(false);
   const [errorLicenciaModal, setErrorLicenciaModal] = useState("");
 
-  // Modal masivo: Cargar sueldos
   const [modalSueldosOpen, setModalSueldosOpen] = useState(false);
   const [mesSueldos, setMesSueldos] = useState(mesActualISO);
   const [montosSueldos, setMontosSueldos] = useState({});
@@ -353,12 +380,10 @@ export default function ChoferesPage() {
   const [guardandoSueldos, setGuardandoSueldos] = useState(false);
   const [errorSueldos, setErrorSueldos] = useState("");
 
-  // 'historial' | 'form' | null
   const [vistaPagos, setVistaPagos] = useState(null);
   const [formNovedad, setFormNovedad] = useState(EMPTY_NOVEDAD);
   const [guardandoNovedad, setGuardandoNovedad] = useState(false);
 
-  // 'historial' | 'form' | null
   const [vistaLicencias, setVistaLicencias] = useState(null);
   const [formLicencia, setFormLicencia] = useState(EMPTY_LICENCIA);
   const [guardandoLicencia, setGuardandoLicencia] = useState(false);
@@ -508,15 +533,19 @@ export default function ChoferesPage() {
     });
   }, [licenciasPorChofer, mesFiltro]);
 
-  const totalDiasLicenciaMes = useMemo(
-    () =>
-      licenciasChoferMes.reduce((acc, l) => acc + calcularDiasLicencia(l), 0),
-    [licenciasChoferMes],
+  const licenciasActivasHoy = useMemo(
+    () => licenciasPorChofer.filter((l) => estaDeLicenciaHoy(l)),
+    [licenciasPorChofer],
   );
 
-  const licenciaActivaHoy = useMemo(
-    () => licenciasPorChofer.find((l) => estaDeLicenciaHoy(l)) || null,
-    [licenciasPorChofer],
+  const licenciaActivaHoy = licenciasActivasHoy[0] || null;
+
+  const progresoLicenciaActiva = useMemo(
+    () =>
+      licenciaActivaHoy
+        ? calcularProgresoLicenciaActiva(licenciaActivaHoy)
+        : null,
+    [licenciaActivaHoy],
   );
 
   const totalKmMes = useMemo(
@@ -1062,7 +1091,6 @@ export default function ChoferesPage() {
         </div>
       )}
 
-      {/* PASO 1: Tarjetas de Choferes */}
       {!choferActivo ? (
         loading ? (
           <p className="text-sm text-slate-500 py-6">Cargando choferes...</p>
@@ -1218,7 +1246,7 @@ export default function ChoferesPage() {
                           e.stopPropagation();
                           abrirModalVencimientoLicencia(ch);
                         }}
-                        title="Editar vencimiento de licencia"
+                        title="Editar vencimiento de licencia de conducir"
                         className={`group/lic w-full rounded-2xl border-2 px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${licenciaInfo.boxClass}`}
                       >
                         <div className="min-w-0">
@@ -1228,7 +1256,7 @@ export default function ChoferesPage() {
                             ) : (
                               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                             )}
-                            Venc. Licencia
+                            Venc. Licencia de conducir
                           </p>
                           <p className="text-sm font-black tracking-tight mt-0.5">
                             {formatearFecha(ch.vencimiento_licencia)}
@@ -1249,9 +1277,7 @@ export default function ChoferesPage() {
           </div>
         )
       ) : (
-        /* PASO 2: Detalle del chofer */
         <div className="space-y-5">
-          {/* Recuadro compacto e informativo de kilómetros realizados */}
           <div className="rounded-2xl bg-slate-50 border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3 text-sm text-slate-700">
               <Gauge className="w-4 h-4 text-slate-500 shrink-0" />
@@ -1283,9 +1309,7 @@ export default function ChoferesPage() {
             </button>
           </div>
 
-          {/* Dos cuadros grandes: Sueldo, adelanto y viáticos | Licencias */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* Cuadro Verde: Sueldo, adelanto y viáticos */}
             <div className="rounded-3xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white p-6 shadow-sm flex flex-col justify-between space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-100">
@@ -1340,29 +1364,43 @@ export default function ChoferesPage() {
               </div>
             </div>
 
-            {/* Cuadro Naranja: Licencias */}
             <div className="rounded-3xl bg-gradient-to-br from-amber-500 to-orange-600 text-white p-6 shadow-sm flex flex-col justify-between space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold uppercase tracking-wider text-amber-100">
-                  Licencias
+                  Licencias activas
                 </span>
                 <FileText className="w-5 h-5 text-amber-100" />
               </div>
 
               <div>
-                <p className="text-3xl font-black">
-                  {totalDiasLicenciaMes}{" "}
-                  {totalDiasLicenciaMes === 1 ? "día" : "días"}
-                </p>
-                {licenciaActivaHoy ? (
-                  <p className="mt-1.5 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-950/75 text-rose-100 text-[11px] font-bold">
-                    <AlertTriangle className="w-3.5 h-3.5 text-rose-300 shrink-0" />
-                    De licencia hoy ({licenciaActivaHoy.diagnostico})
-                  </p>
+                {licenciaActivaHoy && progresoLicenciaActiva ? (
+                  <>
+                    <p className="text-2xl sm:text-3xl font-black leading-tight">
+                      Tomados: {progresoLicenciaActiva.diasTomados}{" "}
+                      {progresoLicenciaActiva.diasTomados === 1
+                        ? "día"
+                        : "días"}
+                    </p>
+                    <p className="mt-1 text-sm font-bold text-amber-50">
+                      {progresoLicenciaActiva.diasRestantes != null
+                        ? `Quedan: ${progresoLicenciaActiva.diasRestantes} ${progresoLicenciaActiva.diasRestantes === 1 ? "día" : "días"} (hasta ${formatearFecha(licenciaActivaHoy.fecha_fin)})`
+                        : "Sin fecha final cargada"}
+                    </p>
+                    <p className="mt-1.5 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-950/75 text-rose-100 text-[11px] font-bold">
+                      <AlertTriangle className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                      {licenciaActivaHoy.diagnostico}
+                      {licenciasActivasHoy.length > 1
+                        ? ` (+${licenciasActivasHoy.length - 1} activa más)`
+                        : ""}
+                    </p>
+                  </>
                 ) : (
-                  <p className="mt-1.5 text-xs text-amber-100">
-                    Sin licencia activa hoy
-                  </p>
+                  <>
+                    <p className="text-3xl font-black">0 activas</p>
+                    <p className="mt-1.5 text-xs text-amber-100">
+                      Sin licencia activa hoy
+                    </p>
+                  </>
                 )}
               </div>
 
@@ -1396,10 +1434,8 @@ export default function ChoferesPage() {
             </div>
           </div>
 
-          {/* Paneles desplegables */}
           {(vistaPagos || vistaLicencias) && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
-              {/* Lado izquierdo: Sueldo / Adelanto / Viáticos */}
               <div className="space-y-4">
                 {vistaPagos === "form" && (
                   <div className="bg-white rounded-3xl border border-emerald-200 shadow-xs p-5 space-y-3">
@@ -1547,7 +1583,6 @@ export default function ChoferesPage() {
                 )}
               </div>
 
-              {/* Lado derecho: Licencias */}
               <div className="space-y-4">
                 {vistaLicencias === "form" && (
                   <div className="bg-white rounded-3xl border border-amber-200 shadow-xs p-5 space-y-3">
@@ -1702,7 +1737,6 @@ export default function ChoferesPage() {
             </div>
           )}
 
-          {/* Tabla de viajes desplegable desde "Ver viajes" */}
           {mostrarViajesDetalle && (
             <div
               ref={viajesSectionRef}
@@ -1784,14 +1818,13 @@ export default function ChoferesPage() {
         </div>
       )}
 
-      {/* Modal Rápido: Editar vencimiento de licencia */}
       {choferLicenciaModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-sm rounded-3xl border border-slate-200 shadow-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-emerald-50/70">
               <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-emerald-700" />
-                Vencimiento de licencia
+                Vencimiento de licencia de conducir
               </h2>
               <button
                 type="button"
@@ -1851,7 +1884,6 @@ export default function ChoferesPage() {
         </div>
       )}
 
-      {/* Modal Cargar sueldos de todos los choferes */}
       {modalSueldosOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-2xl rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto max-h-[90vh] flex flex-col">
@@ -1983,7 +2015,6 @@ export default function ChoferesPage() {
         </div>
       )}
 
-      {/* Modal Nuevo / Editar Chofer */}
       {modalChoferOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-xl rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
@@ -2144,7 +2175,7 @@ export default function ChoferesPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label className="block text-xs font-bold text-amber-800 mb-1">
-                    Vencimiento de licencia
+                    Vencimiento de licencia de conducir
                   </label>
                   <input
                     type="date"

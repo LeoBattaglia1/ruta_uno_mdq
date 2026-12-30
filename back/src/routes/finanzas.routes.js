@@ -1,6 +1,7 @@
 import { Router } from "express";
 import {
   listarPrefacturas,
+  listarPrefacturaViajes,
   crearPrefactura,
   listarCobros,
   crearCobro,
@@ -19,6 +20,7 @@ import { listarNovedadesChofer } from "../controllers/choferes.controller.js";
 const router = Router();
 
 router.get("/prefacturas", listarPrefacturas);
+router.get("/prefacturas-viajes", listarPrefacturaViajes);
 router.post("/prefacturas", crearPrefactura);
 
 router.get("/cobros", listarCobros);

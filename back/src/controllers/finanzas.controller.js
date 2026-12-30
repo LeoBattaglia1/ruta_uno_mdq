@@ -7,6 +7,13 @@ const ESTADOS_COMPRA_VALIDOS = new Set([
   "PAGADA",
 ]);
 
+const TIPOS_PAGO_COBRO_VALIDOS = new Set(["TRANSFERENCIA", "CHEQUE", "ECHEQ"]);
+
+function normalizarTipoPagoCobro(valor, fallback = "TRANSFERENCIA") {
+  const upper = String(valor || "").toUpperCase();
+  return TIPOS_PAGO_COBRO_VALIDOS.has(upper) ? upper : fallback;
+}
+
 function normalizarComputaIva(valor, fallback = 1) {
   if (valor === undefined || valor === null || valor === "") return fallback;
   if (valor === false || valor === "false") return 0;
@@ -37,6 +44,13 @@ async function obtenerNombreProveedor(conn, proveedorId) {
 export const listarPrefacturas = async (_req, res) => {
   const [rows] = await pool.query(
     "SELECT * FROM prefacturas ORDER BY fecha_emision DESC, id DESC",
+  );
+  res.json(rows);
+};
+
+export const listarPrefacturaViajes = async (_req, res) => {
+  const [rows] = await pool.query(
+    "SELECT id, prefactura_id, viaje_id, importe FROM prefactura_viajes",
   );
   res.json(rows);
 };
@@ -121,6 +135,7 @@ export const crearCobro = async (req, res) => {
       });
     }
 
+    const tipoPagoFinal = normalizarTipoPagoCobro(tipo_pago);
     const importeNum = Number(importe || 0);
     const prefacturaIdNum = prefactura_id ? Number(prefactura_id) : null;
 
@@ -134,7 +149,7 @@ export const crearCobro = async (req, res) => {
         Number(cliente_id),
         prefacturaIdNum,
         fecha,
-        tipo_pago,
+        tipoPagoFinal,
         numero_comprobante || null,
         fecha_vencimiento || null,
         importeNum,
@@ -192,7 +207,7 @@ export const crearCobro = async (req, res) => {
       tabla: "cobros_clientes",
       registroId: result.insertId,
       accion: "CREAR",
-      detalle: ["Cobro cliente", clienteNombre, tipo_pago, `$${importeNum}`]
+      detalle: ["Cobro cliente", clienteNombre, tipoPagoFinal, `$${importeNum}`]
         .filter(Boolean)
         .join(" · "),
     });
@@ -416,14 +431,19 @@ export const listarOrdenesPago = async (_req, res) => {
       s.iva_monto AS service_iva_monto,
       s.computa_iva AS service_computa_iva,
       s.camion_id,
+      s.cisterna_id,
       cm.patente AS camion_patente,
       cm.marca_modelo AS camion_marca_modelo,
+      COALESCE(ci_dir.patente, ci_cam.patente) AS cisterna_patente,
+      COALESCE(ci_dir.marca_modelo, ci_cam.marca_modelo) AS cisterna_marca_modelo,
       cg.concepto AS compra_concepto,
       cg.tipo_comprobante AS compra_tipo_comprobante,
       cg.computa_iva AS compra_computa_iva
     FROM orden_pago_items opi
     LEFT JOIN services s ON s.id = opi.service_id
     LEFT JOIN camiones cm ON cm.id = s.camion_id
+    LEFT JOIN cisternas ci_dir ON ci_dir.id = s.cisterna_id
+    LEFT JOIN cisternas ci_cam ON ci_cam.camion_id = s.camion_id
     LEFT JOIN compras_gastos cg ON cg.id = opi.compra_gasto_id
     WHERE opi.orden_pago_id IN (${ph})
     ORDER BY opi.id ASC
@@ -449,6 +469,8 @@ export const listarOrdenesPago = async (_req, res) => {
       detalle_servicio: primerService?.service_detalle || null,
       camion_patente: primerService?.camion_patente || null,
       camion_marca_modelo: primerService?.camion_marca_modelo || null,
+      cisterna_patente: primerService?.cisterna_patente || null,
+      cisterna_marca_modelo: primerService?.cisterna_marca_modelo || null,
     };
   });
 
@@ -854,9 +876,15 @@ export const saldarCuentaCliente = async (req, res) => {
     const clienteId = Number(req.params.id || req.body.cliente_id);
     const {
       fecha_cierre,
+      prefactura_ids,
       viaje_ids,
       consumo_ids,
-      tipo_pago = "COMPENSACION_GASOIL",
+      pagos,
+      metodo_pago,
+      tipo_pago,
+      numero_cheque,
+      numero_comprobante,
+      fecha_vencimiento,
       observaciones = "",
     } = req.body;
 
@@ -882,6 +910,35 @@ export const saldarCuentaCliente = async (req, res) => {
     }
 
     await conn.beginTransaction();
+
+    let prefacturasPendientes = [];
+    if (Array.isArray(prefactura_ids) && prefactura_ids.length > 0) {
+      const ids = prefactura_ids.map(Number).filter(Boolean);
+      const ph = ids.map(() => "?").join(",");
+      const [rows] = await conn.query(
+        `
+        SELECT id, COALESCE(importe_total, importe_neto, 0) AS importe_total
+        FROM prefacturas
+        WHERE cliente_id = ?
+          AND COALESCE(estado_cobro, 'PENDIENTE') <> 'COBRADA'
+          AND id IN (${ph})
+        `,
+        [clienteId, ...ids],
+      );
+      prefacturasPendientes = rows;
+    } else {
+      const [rows] = await conn.query(
+        `
+        SELECT id, COALESCE(importe_total, importe_neto, 0) AS importe_total
+        FROM prefacturas
+        WHERE cliente_id = ?
+          AND COALESCE(estado_cobro, 'PENDIENTE') <> 'COBRADA'
+          AND fecha_emision <= ?
+        `,
+        [clienteId, fechaCierreFinal],
+      );
+      prefacturasPendientes = rows;
+    }
 
     let viajesPendientes = [];
     if (Array.isArray(viaje_ids) && viaje_ids.length > 0) {
@@ -955,28 +1012,70 @@ export const saldarCuentaCliente = async (req, res) => {
       consumosPendientes = rows;
     }
 
-    if (viajesPendientes.length === 0 && consumosPendientes.length === 0) {
+    if (
+      prefacturasPendientes.length === 0 &&
+      viajesPendientes.length === 0 &&
+      consumosPendientes.length === 0
+    ) {
       await conn.rollback();
       return res.status(400).json({
-        error: "No hay viajes ni combustibles sin saldar hasta esa fecha",
+        error:
+          "No hay prefacturas, viajes ni combustibles sin saldar hasta esa fecha",
       });
     }
 
-    const totalViajes = Number(
-      viajesPendientes
-        .reduce((acc, v) => acc + Number(v.importe || 0), 0)
+    const totalPrefacturas = Number(
+      prefacturasPendientes
+        .reduce((acc, pf) => acc + Number(pf.importe_total || 0), 0)
         .toFixed(2),
     );
+    const totalViajes =
+      totalPrefacturas > 0
+        ? totalPrefacturas
+        : Number(
+            viajesPendientes
+              .reduce((acc, v) => acc + Number(v.importe || 0), 0)
+              .toFixed(2),
+          );
     const totalCargas = Number(
       consumosPendientes
         .reduce((acc, c) => acc + Number(c.importe || 0), 0)
         .toFixed(2),
     );
     const saldoNeto = Number((totalViajes - totalCargas).toFixed(2));
-    const importeCobro = Math.max(0, saldoNeto);
 
-    // 1. Marcar viajes como saldados y pasar sus prefacturas asociadas a COBRADA / COBRADO
-    let prefacturaIdsActualizadas = [];
+    let pagosNormalizados = [];
+    if (Array.isArray(pagos) && pagos.length > 0) {
+      pagosNormalizados = pagos
+        .map((p) => ({
+          tipo_pago: normalizarTipoPagoCobro(p.tipo_pago),
+          importe: Number(Number(p.importe || 0).toFixed(2)),
+          numero_comprobante: p.numero_comprobante
+            ? String(p.numero_comprobante).trim()
+            : null,
+          fecha_vencimiento: p.fecha_vencimiento || null,
+        }))
+        .filter((p) => p.importe > 0);
+    } else {
+      const importeFallback = Math.max(0, saldoNeto);
+      if (importeFallback > 0) {
+        pagosNormalizados = [
+          {
+            tipo_pago: normalizarTipoPagoCobro(metodo_pago || tipo_pago),
+            importe: importeFallback,
+            numero_comprobante:
+              String(numero_cheque || numero_comprobante || "").trim() || null,
+            fecha_vencimiento: fecha_vencimiento || null,
+          },
+        ];
+      }
+    }
+
+    // 1. Marcar viajes como saldados y reunir prefacturas asociadas
+    const prefacturaIdsSet = new Set(
+      prefacturasPendientes.map((pf) => Number(pf.id)).filter(Boolean),
+    );
+
     if (viajesPendientes.length > 0) {
       const viajeIdsNum = viajesPendientes.map((v) => Number(v.id));
       const phViajes = viajeIdsNum.map(() => "?").join(",");
@@ -987,24 +1086,25 @@ export const saldarCuentaCliente = async (req, res) => {
          WHERE viaje_id IN (${phViajes}) AND prefactura_id IS NOT NULL`,
         viajeIdsNum,
       );
-      prefacturaIdsActualizadas = pfLinks
-        .map((r) => Number(r.prefactura_id))
-        .filter(Boolean);
+      for (const r of pfLinks) {
+        if (r.prefactura_id) prefacturaIdsSet.add(Number(r.prefactura_id));
+      }
 
       await conn.query(
         `UPDATE viajes SET saldado = 1 WHERE id IN (${phViajes})`,
         viajeIdsNum,
       );
+    }
 
-      if (prefacturaIdsActualizadas.length > 0) {
-        const phPf = prefacturaIdsActualizadas.map(() => "?").join(",");
-        await conn.query(
-          `UPDATE prefacturas
-   SET estado = 'COBRADA', estado_cobro = 'COBRADA'
-   WHERE id IN (${phPf})`,
-          prefacturaIdsActualizadas,
-        );
-      }
+    const prefacturaIdsActualizadas = Array.from(prefacturaIdsSet);
+    if (prefacturaIdsActualizadas.length > 0) {
+      const phPf = prefacturaIdsActualizadas.map(() => "?").join(",");
+      await conn.query(
+        `UPDATE prefacturas
+         SET estado = 'COBRADA', estado_cobro = 'COBRADA', fecha_cobro = COALESCE(fecha_cobro, ?)
+         WHERE id IN (${phPf})`,
+        [fechaCierreFinal, ...prefacturaIdsActualizadas],
+      );
     }
 
     // 2. Marcar consumos/cargas compensados como pagados
@@ -1017,14 +1117,27 @@ export const saldarCuentaCliente = async (req, res) => {
       );
     }
 
-    // 3. Registrar un único cobro en cobros_clientes por la diferencia (si es > 0)
-    let cobroId = null;
+    // 3. Insertar un registro en cobros_clientes por cada pago/cheque con el mismo prefactura_id
+    const cobroIds = [];
     const prefacturaRef =
-      prefacturaIdsActualizadas.length === 1
+      prefacturaIdsActualizadas.length > 0
         ? prefacturaIdsActualizadas[0]
         : null;
 
-    if (importeCobro > 0) {
+    for (const pago of pagosNormalizados) {
+      const obsPago = [
+        `Saldado al ${fechaCierreFinal}`,
+        prefacturaIdsActualizadas.length > 1
+          ? `Prefacturas: ${prefacturaIdsActualizadas.join(", ")}`
+          : null,
+        pago.tipo_pago,
+        pago.numero_comprobante ? `Comp. ${pago.numero_comprobante}` : null,
+        observaciones?.trim() || null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+        .slice(0, 255);
+
       const [resCobro] = await conn.query(
         `
         INSERT INTO cobros_clientes (
@@ -1032,39 +1145,44 @@ export const saldarCuentaCliente = async (req, res) => {
           prefactura_id,
           fecha,
           tipo_pago,
+          numero_comprobante,
+          fecha_vencimiento,
           importe,
           observaciones
-        ) VALUES (?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         `,
         [
           clienteId,
           prefacturaRef,
           fechaCierreFinal,
-          tipo_pago,
-          importeCobro,
-          observaciones?.trim() ||
-            `Saldado al ${fechaCierreFinal}: Viajes $${totalViajes.toFixed(2)} - Cargas $${totalCargas.toFixed(2)} = $${importeCobro.toFixed(2)}`,
+          pago.tipo_pago,
+          pago.numero_comprobante,
+          pago.fecha_vencimiento,
+          pago.importe,
+          obsPago,
         ],
       );
-      cobroId = resCobro.insertId;
+      cobroIds.push(resCobro.insertId);
     }
+
+    const totalCobrado = Number(
+      pagosNormalizados.reduce((acc, p) => acc + p.importe, 0).toFixed(2),
+    );
 
     await registrarAuditoria(conn, {
       usuarioId: req.user?.id,
       tabla: "saldado_clientes",
-      registroId: cobroId || clienteId,
+      registroId: cobroIds[0] || clienteId,
       accion: "CREAR",
       detalle: [
         "Saldar cuenta",
         cliente.nombre,
-        `${viajesPendientes.length} viaje(s)`,
+        `${pagosNormalizados.length} pago(s)`,
         `${prefacturaIdsActualizadas.length} prefactura(s) cobrada(s)`,
         consumosPendientes.length > 0
           ? `${consumosPendientes.length} carga(s) gasoil`
           : null,
-        `Viajes $${totalViajes}`,
-        totalCargas > 0 ? `Cargas $${totalCargas}` : null,
-        `Cobro $${importeCobro}`,
+        `Cobro $${totalCobrado}`,
       ]
         .filter(Boolean)
         .join(" · "),
@@ -1074,7 +1192,8 @@ export const saldarCuentaCliente = async (req, res) => {
 
     res.status(201).json({
       ok: true,
-      cobro_id: cobroId,
+      cobro_ids: cobroIds,
+      prefactura_id: prefacturaRef,
       prefacturas_cobradas: prefacturaIdsActualizadas,
       fecha_cierre: fechaCierreFinal,
       viajes_saldados: viajesPendientes.length,
@@ -1082,7 +1201,7 @@ export const saldarCuentaCliente = async (req, res) => {
       total_viajes: totalViajes,
       total_cargas: totalCargas,
       saldo_neto: saldoNeto,
-      importe_cobrado: importeCobro,
+      importe_cobrado: totalCobrado,
     });
   } catch (err) {
     await conn.rollback();

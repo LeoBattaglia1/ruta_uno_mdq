@@ -27,8 +27,11 @@ const ESTILOS_TARJETA_PROVEEDOR = [
   "bg-gradient-to-br from-sky-50 to-white border-sky-200/90 hover:border-sky-400",
   "bg-gradient-to-br from-indigo-50/80 to-white border-indigo-200/90 hover:border-indigo-400",
   "bg-gradient-to-br from-emerald-50/75 to-white border-emerald-200/90 hover:border-emerald-400",
-  "bg-gradient-to-br from-amber-50/80 to-white border-amber-200/90 hover:border-amber-400",
+  "bg-gradient-to-br from-slate-50 to-white border-slate-200/90 hover:border-slate-400",
 ];
+
+const ESTILO_TARJETA_DEUDA =
+  "bg-gradient-to-br from-rose-50/90 via-amber-50/60 to-white border-rose-300 hover:border-rose-400 ring-1 ring-rose-200/70";
 
 const EMPTY_PROV = {
   nombre: "",
@@ -57,6 +60,16 @@ const EMPTY_PAGO = {
 function hoyISO() {
   const ahora = new Date();
   return `${ahora.getFullYear()}-${String(ahora.getMonth() + 1).padStart(2, "0")}-${String(ahora.getDate()).padStart(2, "0")}`;
+}
+
+function toNum(v) {
+  if (v == null || v === "") return 0;
+  const n = Number(String(v).replace(",", "."));
+  return Number.isFinite(n) ? n : 0;
+}
+
+function montoService(s) {
+  return toNum(s?.importe_total ?? s?.costo ?? s?.importe ?? 0);
 }
 
 function formatearMoneda(valor) {
@@ -94,7 +107,7 @@ export default function ProveedoresPage() {
 
   const [busqueda, setBusqueda] = useState("");
   const [proveedorSelId, setProveedorSelId] = useState(null);
-  const [ordenesDesplegadas, setOrdenesDesplegadas] = useState(false);
+  const [ordenesDesplegadas, setOrdenesDesplegadas] = useState(true);
 
   const [modalProvOpen, setModalProvOpen] = useState(false);
   const [provEditando, setProvEditando] = useState(null);
@@ -138,7 +151,7 @@ export default function ProveedoresPage() {
     for (const op of ordenesPago) {
       const items = Array.isArray(op.items) ? op.items : [];
       for (const it of items) {
-        const abonado = Number(it.importe_abonado || 0);
+        const abonado = toNum(it.importe_abonado);
         if (it.service_id != null) {
           const k = Number(it.service_id);
           porService.set(k, (porService.get(k) || 0) + abonado);
@@ -156,20 +169,23 @@ export default function ProveedoresPage() {
   const calcularPendientePorProveedor = useCallback(
     (provId) => {
       const idNum = Number(provId);
+
       const pendServices = services
         .filter((s) => Number(s.proveedor_id) === idNum)
         .reduce((acc, s) => {
-          const costo = Number(s.costo || 0);
+          if (String(s.estado_pago || "").toUpperCase() === "PAGADO") {
+            return acc;
+          }
+          const costo = montoService(s);
           const pagado =
-            pagosPorItem.porService.get(Number(s.id)) ??
-            Number(s.monto_pagado || 0);
+            pagosPorItem.porService.get(Number(s.id)) ?? toNum(s.monto_pagado);
           return acc + Math.max(0, costo - pagado);
         }, 0);
 
       const pendCompras = comprasGastos
         .filter((cg) => Number(cg.proveedor_id) === idNum)
         .reduce((acc, cg) => {
-          const total = Number(cg.importe_total || 0);
+          const total = toNum(cg.importe_total);
           const pagado = pagosPorItem.porCompra.get(Number(cg.id)) || 0;
           if (
             pagado <= 0.01 &&
@@ -208,6 +224,7 @@ export default function ProveedoresPage() {
         }),
       );
   }, [proveedores, busqueda]);
+
   const proveedorActivo = useMemo(
     () =>
       proveedores.find((p) => Number(p.id) === Number(proveedorSelId)) || null,
@@ -221,21 +238,38 @@ export default function ProveedoresPage() {
     const itemsService = services
       .filter((s) => Number(s.proveedor_id) === Number(proveedorActivo.id))
       .map((s) => {
-        const total = Number(s.costo || 0);
+        const total = montoService(s);
+        const pagadoItem = pagosPorItem.porService.get(Number(s.id));
+        const marcadaPagada =
+          String(s.estado_pago || "").toUpperCase() === "PAGADO";
         const pagado =
-          pagosPorItem.porService.get(Number(s.id)) ??
-          Number(s.monto_pagado || 0);
+          pagadoItem !== undefined
+            ? pagadoItem
+            : marcadaPagada
+              ? total
+              : toNum(s.monto_pagado);
         const pendiente = Math.max(0, Number((total - pagado).toFixed(2)));
-        const estado = calcularEstado(total, pagado);
+        const estado =
+          marcadaPagada && (pagadoItem ?? 0) <= 0.01
+            ? "PAGADO"
+            : calcularEstado(total, pagado);
         return {
           key: `srv-${s.id}`,
           origen: "SERVICE",
           id: s.id,
           fecha: s.fecha,
-          titulo: s.detalle || s.tipo || "Servicio / reparación",
+          titulo:
+            s.detalle ||
+            s.detalle_servicio ||
+            s.tipo ||
+            "Servicio / reparación",
           subtitulo: [
             s.tipo || "SERVICE",
-            s.camion_patente ? `Camión ${s.camion_patente}` : null,
+            s.cisterna_patente
+              ? `Cisterna ${s.cisterna_patente}`
+              : s.camion_patente
+                ? `Camión ${s.camion_patente}`
+                : null,
           ]
             .filter(Boolean)
             .join(" · "),
@@ -250,7 +284,7 @@ export default function ProveedoresPage() {
     const itemsCompra = comprasGastos
       .filter((cg) => Number(cg.proveedor_id) === Number(proveedorActivo.id))
       .map((cg) => {
-        const total = Number(cg.importe_total || 0);
+        const total = toNum(cg.importe_total);
         const pagadoItem = pagosPorItem.porCompra.get(Number(cg.id)) || 0;
         const marcadaPagada =
           String(cg.estado_pago || "").toUpperCase() === "PAGADA";
@@ -296,32 +330,14 @@ export default function ProveedoresPage() {
     );
   }, [ordenesPago, proveedorActivo]);
 
-  const pendienteProveedor = useMemo(
-    () =>
-      Number(
-        movimientosProveedor
-          .reduce((acc, m) => acc + m.pendiente, 0)
-          .toFixed(2),
-      ),
-    [movimientosProveedor],
-  );
-
-  const totalPagadoProveedor = useMemo(
-    () =>
-      ordenesProveedor.reduce(
-        (acc, op) => acc + Number(op.importe_total || 0),
-        0,
-      ),
-    [ordenesProveedor],
-  );
-
   const abrirNuevoProv = () => {
     setProvEditando(null);
     setFormProv(EMPTY_PROV);
     setModalProvOpen(true);
   };
 
-  const abrirEditarProv = (p) => {
+  const abrirEditarProv = (p, e) => {
+    if (e) e.stopPropagation();
     setProvEditando(p);
     setFormProv({
       nombre: p.nombre || "",
@@ -336,35 +352,19 @@ export default function ProveedoresPage() {
   };
 
   const abrirPagoMovimiento = (mov) => {
-    if (mov.origen === "SERVICE") {
-      setPagoData({
-        fecha: hoyISO(),
-        metodo_pago: "TRANSFERENCIA",
-        importe_total: String(mov.pendiente),
-        numero_referencia: "",
-        banco: "",
-        fecha_vencimiento: "",
-        tipo_item: "SERVICE",
-        service_id: String(mov.id),
-        compra_gasto_id: "",
-        descripcion_item: mov.titulo,
-        saldo_pendiente_item: mov.pendiente,
-      });
-    } else {
-      setPagoData({
-        fecha: hoyISO(),
-        metodo_pago: "TRANSFERENCIA",
-        importe_total: String(mov.pendiente),
-        numero_referencia: "",
-        banco: "",
-        fecha_vencimiento: "",
-        tipo_item: "COMPRA",
-        service_id: "",
-        compra_gasto_id: String(mov.id),
-        descripcion_item: mov.titulo,
-        saldo_pendiente_item: mov.pendiente,
-      });
-    }
+    setPagoData({
+      fecha: hoyISO(),
+      metodo_pago: "TRANSFERENCIA",
+      importe_total: String(mov.pendiente),
+      numero_referencia: "",
+      banco: "",
+      fecha_vencimiento: "",
+      tipo_item: mov.origen,
+      service_id: mov.origen === "SERVICE" ? String(mov.id) : "",
+      compra_gasto_id: mov.origen === "COMPRA" ? String(mov.id) : "",
+      descripcion_item: mov.titulo,
+      saldo_pendiente_item: mov.pendiente,
+    });
     setModalPagoOpen(true);
   };
 
@@ -407,8 +407,8 @@ export default function ProveedoresPage() {
     e.preventDefault();
     if (!proveedorActivo) return;
 
-    const importeNum = Number(pagoData.importe_total || 0);
-    if (Number.isNaN(importeNum) || importeNum <= 0) {
+    const importeNum = toNum(pagoData.importe_total);
+    if (importeNum <= 0) {
       setError("El importe a pagar debe ser mayor a 0.");
       return;
     }
@@ -489,7 +489,7 @@ export default function ProveedoresPage() {
                 type="button"
                 onClick={() => {
                   setProveedorSelId(null);
-                  setOrdenesDesplegadas(false);
+                  setOrdenesDesplegadas(true);
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs sm:text-sm font-bold bg-white/15 hover:bg-white/25 text-white border border-white/25 transition cursor-pointer shrink-0"
               >
@@ -571,10 +571,12 @@ export default function ProveedoresPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {proveedoresFiltrados.map((p, idx) => {
               const pend = calcularPendientePorProveedor(p.id);
-              const estiloColor =
-                ESTILOS_TARJETA_PROVEEDOR[
-                  idx % ESTILOS_TARJETA_PROVEEDOR.length
-                ];
+              const tieneDeuda = pend > 0.01;
+              const estiloColor = tieneDeuda
+                ? ESTILO_TARJETA_DEUDA
+                : ESTILOS_TARJETA_PROVEEDOR[
+                    idx % ESTILOS_TARJETA_PROVEEDOR.length
+                  ];
 
               return (
                 <div
@@ -583,55 +585,80 @@ export default function ProveedoresPage() {
                   tabIndex={0}
                   onClick={() => {
                     setProveedorSelId(p.id);
-                    setOrdenesDesplegadas(false);
+                    setOrdenesDesplegadas(true);
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
                       setProveedorSelId(p.id);
-                      setOrdenesDesplegadas(false);
+                      setOrdenesDesplegadas(true);
                     }
                   }}
-                  className={`text-left p-5 rounded-3xl border shadow-xs hover:shadow-md transform hover:scale-[1.02] transition-all duration-200 flex flex-col justify-between gap-4 cursor-pointer ${estiloColor}`}
+                  className={`text-left p-4 rounded-3xl border shadow-xs hover:shadow-md transform hover:scale-[1.015] transition-all duration-200 flex flex-col justify-between gap-3 cursor-pointer ${estiloColor}`}
                 >
-                  <div className="space-y-2">
+                  <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-white/90 text-slate-700 border border-slate-200">
-                        <Wrench className="w-3.5 h-3.5 text-amber-700" />
+                        <Wrench className="w-3 h-3 text-amber-700" />
                         {String(p.rubro || "OTRO").replace("_", " ")}
                       </span>
+                      <button
+                        type="button"
+                        title="Editar proveedor"
+                        onClick={(e) => abrirEditarProv(p, e)}
+                        className="p-1.5 rounded-xl bg-white/90 hover:bg-amber-100 text-slate-700 hover:text-amber-950 border border-slate-200 transition cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
                     </div>
 
-                    <div className="space-y-1">
-                      <h2 className="text-lg sm:text-xl font-extrabold text-slate-800 leading-snug">
+                    <div>
+                      <h2 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight truncate">
                         {p.nombre}
                       </h2>
-                      {p.razon_social && p.razon_social !== p.nombre && (
-                        <p className="text-xs font-medium text-slate-600 truncate">
-                          {p.razon_social}
-                        </p>
-                      )}
-                      {p.cuit && (
-                        <p className="text-xs text-slate-500 font-mono">
-                          CUIT: {p.cuit}
-                        </p>
-                      )}
+                      <p className="text-[11px] text-slate-600 truncate">
+                        {p.razon_social || "Sin razón social"}
+                        {p.cuit ? ` · CUIT ${p.cuit}` : ""}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-1 pt-1 text-[11px] text-slate-600">
+                      <p className="flex items-center gap-1.5 truncate">
+                        <MapPin className="w-3 h-3 text-amber-700 shrink-0" />
+                        <span className="truncate">
+                          {p.direccion || "Sin dirección"}
+                        </span>
+                      </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1 truncate">
+                          <Phone className="w-3 h-3 text-amber-700 shrink-0" />
+                          <span className="truncate">
+                            {p.telefono || "Sin teléfono"}
+                          </span>
+                        </span>
+                        <span className="flex items-center gap-1 truncate">
+                          <Mail className="w-3 h-3 text-amber-700 shrink-0" />
+                          <span className="truncate">
+                            {p.mail || "Sin mail"}
+                          </span>
+                        </span>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="pt-2 border-t border-slate-900/5 flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-white/85 border border-slate-200/80 text-slate-700 truncate max-w-[180px]">
-                      <MapPin className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                      <span className="truncate">
-                        {p.direccion || "Sin dirección"}
-                      </span>
-                    </span>
-
+                  <div className="pt-2 border-t border-slate-900/10 flex items-center justify-between gap-2">
                     <span
-                      className={`text-xs font-extrabold font-mono px-2.5 py-1 rounded-full bg-white/90 border ${
-                        pend > 0
-                          ? "text-rose-800 border-rose-200"
-                          : "text-emerald-800 border-emerald-200"
+                      className={`text-[11px] font-bold uppercase tracking-wide ${
+                        tieneDeuda ? "text-rose-800" : "text-emerald-800"
+                      }`}
+                    >
+                      {tieneDeuda ? "Saldo pendiente" : "Sin saldo pendiente"}
+                    </span>
+                    <span
+                      className={`text-xs font-extrabold font-mono px-2.5 py-0.5 rounded-full border ${
+                        tieneDeuda
+                          ? "bg-rose-100 text-rose-900 border-rose-300"
+                          : "bg-emerald-50 text-emerald-800 border-emerald-200"
                       }`}
                     >
                       {formatearMoneda(pend)}
@@ -643,229 +670,138 @@ export default function ProveedoresPage() {
           </div>
         )
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-4 space-y-5">
-            <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-4">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800 bg-amber-50 px-2.5 py-0.5 rounded-full">
-                    Proveedor
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 border border-slate-200">
-                    <Wrench className="w-3.5 h-3.5 text-amber-700" />
-                    {String(proveedorActivo.rubro || "OTRO").replace("_", " ")}
-                  </span>
-                </div>
-
-                <h2 className="text-lg font-bold text-slate-800 mt-1.5 truncate">
-                  {proveedorActivo.nombre}
-                </h2>
-                {proveedorActivo.razon_social && (
-                  <p className="text-xs text-slate-500 truncate">
-                    Razón social: {proveedorActivo.razon_social}
-                  </p>
-                )}
-                {proveedorActivo.cuit && (
-                  <p className="text-xs font-mono text-slate-600 mt-0.5">
-                    CUIT: {proveedorActivo.cuit}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-1.5 pt-2 border-t border-slate-100 text-xs text-slate-600">
-                <p className="flex items-center gap-1.5">
-                  <MapPin className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                  <span className="truncate">
-                    {proveedorActivo.direccion || "Sin dirección"}
-                  </span>
-                </p>
-                <p className="flex items-center gap-1.5">
-                  <Phone className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                  <span>{proveedorActivo.telefono || "Sin teléfono"}</span>
-                </p>
-                <p className="flex items-center gap-1.5">
-                  <Mail className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                  <span className="truncate">
-                    {proveedorActivo.mail || "Sin mail"}
-                  </span>
-                </p>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
-                <div className="px-3 py-2.5 rounded-2xl bg-rose-50 border border-rose-200">
-                  <p className="text-[10px] font-bold uppercase text-rose-700">
-                    Pendiente
-                  </p>
-                  <p className="text-sm font-black font-mono text-rose-900 mt-0.5">
-                    {formatearMoneda(pendienteProveedor)}
-                  </p>
-                </div>
-                <div className="px-3 py-2.5 rounded-2xl bg-emerald-50 border border-emerald-200">
-                  <p className="text-[10px] font-bold uppercase text-emerald-700">
-                    Abonado
-                  </p>
-                  <p className="text-sm font-black font-mono text-emerald-900 mt-0.5">
-                    {formatearMoneda(totalPagadoProveedor)}
-                  </p>
-                </div>
-              </div>
-
-              <div className="pt-1">
-                <button
-                  type="button"
-                  onClick={() => abrirEditarProv(proveedorActivo)}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-2xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 transition cursor-pointer"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  Editar proveedor
-                </button>
-              </div>
+        <div className="space-y-5">
+          {/* Vista unificada: servicios, reparaciones, compras y gastos */}
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <h2 className="text-sm font-extrabold text-slate-800 flex items-center gap-1.5">
+                <Wrench className="w-4 h-4 text-amber-700" />
+                Servicios, reparaciones y compras ({movimientosProveedor.length}
+                )
+              </h2>
             </div>
+
+            {movimientosProveedor.length === 0 ? (
+              <p className="text-sm text-slate-500 py-4">
+                Sin servicios, reparaciones ni compras registradas para este
+                proveedor.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {movimientosProveedor.map((mov) => {
+                  const pagadoTotal = mov.estado === "PAGADO";
+                  const esParcial = mov.estado === "PARCIAL";
+                  const etiquetaEstado = pagadoTotal
+                    ? "PAGADO"
+                    : esParcial
+                      ? "ENTREGA / PARCIAL"
+                      : "FALTA PAGAR";
+
+                  return (
+                    <div
+                      key={mov.key}
+                      className="py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-bold text-slate-900">{mov.titulo}</p>
+                        <p className="text-xs text-slate-500">
+                          {formatearFecha(mov.fecha)}
+                          {mov.subtitulo ? ` · ${mov.subtitulo}` : ""}
+                          {esParcial
+                            ? ` · Total: ${formatearMoneda(mov.total)} · Entregado: ${formatearMoneda(mov.pagado)} · Resta: ${formatearMoneda(mov.pendiente)}`
+                            : ""}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${
+                            pagadoTotal
+                              ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                              : esParcial
+                                ? "bg-sky-50 text-sky-800 border-sky-200"
+                                : "bg-amber-50 text-amber-800 border-amber-200"
+                          }`}
+                        >
+                          {etiquetaEstado}
+                        </span>
+                        <span className="font-extrabold font-mono text-slate-900">
+                          {formatearMoneda(
+                            pagadoTotal ? mov.total : mov.pendiente,
+                          )}
+                        </span>
+                        {!pagadoTotal && mov.pendiente > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => abrirPagoMovimiento(mov)}
+                            className="px-3 py-1 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+                          >
+                            Pagar
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          <div className="lg:col-span-8 space-y-5">
-            {/* Vista unificada: servicios, reparaciones, compras y gastos */}
-            <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                <h2 className="text-sm font-extrabold text-slate-800 flex items-center gap-1.5">
-                  <Wrench className="w-4 h-4 text-amber-700" />
-                  Servicios, reparaciones y compras (
-                  {movimientosProveedor.length})
+          {/* Órdenes de pago emitidas */}
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setOrdenesDesplegadas((prev) => !prev)}
+              className="w-full p-5 flex items-center justify-between gap-2 text-left hover:bg-slate-50/70 transition cursor-pointer"
+            >
+              <div className="flex items-center gap-2">
+                <Wallet className="w-4 h-4 text-emerald-700" />
+                <h2 className="text-sm font-extrabold text-slate-800">
+                  Órdenes de pago emitidas ({ordenesProveedor.length})
                 </h2>
-                <span className="text-xs font-bold font-mono text-rose-800 bg-rose-50 border border-rose-200 px-2.5 py-0.5 rounded-full">
-                  Pendiente: {formatearMoneda(pendienteProveedor)}
-                </span>
               </div>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-500 transition-transform ${
+                  ordenesDesplegadas ? "rotate-180" : ""
+                }`}
+              />
+            </button>
 
-              {movimientosProveedor.length === 0 ? (
-                <p className="text-sm text-slate-500 py-4">
-                  Sin servicios, reparaciones ni compras registradas para este
-                  proveedor.
-                </p>
-              ) : (
-                <div className="divide-y divide-slate-100">
-                  {movimientosProveedor.map((mov) => {
-                    const pagadoTotal = mov.estado === "PAGADO";
-                    const esParcial = mov.estado === "PARCIAL";
-                    const etiquetaEstado = pagadoTotal
-                      ? "PAGADO"
-                      : esParcial
-                        ? "ENTREGA / PARCIAL"
-                        : "FALTA PAGAR";
-
-                    return (
+            {ordenesDesplegadas && (
+              <div className="px-5 pb-5 border-t border-slate-100">
+                {ordenesProveedor.length === 0 ? (
+                  <p className="text-sm text-slate-500 pt-4">
+                    Todavía no se emitieron órdenes de pago a este proveedor.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {ordenesProveedor.map((op) => (
                       <div
-                        key={mov.key}
-                        className="py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm"
+                        key={op.id}
+                        className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm"
                       >
-                        <div className="min-w-0">
-                          <p className="font-bold text-slate-900">
-                            {mov.titulo}
-                          </p>
-                          <p className="text-xs text-slate-500">
-                            {formatearFecha(mov.fecha)}
-                            {mov.subtitulo ? ` · ${mov.subtitulo}` : ""}
-                            {esParcial
-                              ? ` · Total: ${formatearMoneda(mov.total)} · Entregado: ${formatearMoneda(mov.pagado)} · Resta: ${formatearMoneda(mov.pendiente)}`
+                        <div>
+                          <p className="font-bold text-slate-800">
+                            {op.numero_orden || `OP #${op.id}`} ·{" "}
+                            {op.metodo_pago}
+                            {op.numero_referencia
+                              ? ` #${op.numero_referencia}`
                               : ""}
                           </p>
+                          <p className="text-xs text-slate-500">
+                            {formatearFecha(op.fecha)}
+                            {op.observaciones ? ` · ${op.observaciones}` : ""}
+                          </p>
                         </div>
-
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <span
-                            className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${
-                              pagadoTotal
-                                ? "bg-emerald-50 text-emerald-800 border-emerald-200"
-                                : esParcial
-                                  ? "bg-sky-50 text-sky-800 border-sky-200"
-                                  : "bg-amber-50 text-amber-800 border-amber-200"
-                            }`}
-                          >
-                            {etiquetaEstado}
-                          </span>
-                          <span className="font-extrabold font-mono text-slate-900">
-                            {formatearMoneda(
-                              pagadoTotal ? mov.total : mov.pendiente,
-                            )}
-                          </span>
-                          {!pagadoTotal && mov.pendiente > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => abrirPagoMovimiento(mov)}
-                              className="px-3 py-1 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
-                            >
-                              Pagar
-                            </button>
-                          )}
-                        </div>
+                        <span className="font-extrabold font-mono text-emerald-800">
+                          {formatearMoneda(op.importe_total)}
+                        </span>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Desplegable de órdenes de pago emitidas */}
-            <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setOrdenesDesplegadas((prev) => !prev)}
-                className="w-full p-5 flex items-center justify-between gap-2 text-left hover:bg-slate-50/70 transition cursor-pointer"
-              >
-                <div className="flex items-center gap-2">
-                  <Wallet className="w-4 h-4 text-emerald-700" />
-                  <h2 className="text-sm font-extrabold text-slate-800">
-                    Órdenes de pago emitidas ({ordenesProveedor.length})
-                  </h2>
-                </div>
-                <div className="flex items-center gap-2.5">
-                  <span className="text-xs font-bold font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
-                    Abonado: {formatearMoneda(totalPagadoProveedor)}
-                  </span>
-                  <ChevronDown
-                    className={`w-4 h-4 text-slate-500 transition-transform ${
-                      ordenesDesplegadas ? "rotate-180" : ""
-                    }`}
-                  />
-                </div>
-              </button>
-
-              {ordenesDesplegadas && (
-                <div className="px-5 pb-5 border-t border-slate-100">
-                  {ordenesProveedor.length === 0 ? (
-                    <p className="text-sm text-slate-500 pt-4">
-                      Todavía no se emitieron órdenes de pago a este proveedor.
-                    </p>
-                  ) : (
-                    <div className="divide-y divide-slate-100">
-                      {ordenesProveedor.map((op) => (
-                        <div
-                          key={op.id}
-                          className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm"
-                        >
-                          <div>
-                            <p className="font-bold text-slate-800">
-                              {op.numero_orden || `OP #${op.id}`} ·{" "}
-                              {op.metodo_pago}
-                              {op.numero_referencia
-                                ? ` #${op.numero_referencia}`
-                                : ""}
-                            </p>
-                            <p className="text-xs text-slate-500">
-                              {formatearFecha(op.fecha)}
-                              {op.observaciones ? ` · ${op.observaciones}` : ""}
-                            </p>
-                          </div>
-                          <span className="font-extrabold font-mono text-emerald-800">
-                            {formatearMoneda(op.importe_total)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1075,7 +1011,6 @@ export default function ProveedoresPage() {
                     <option value="TRANSFERENCIA">TRANSFERENCIA</option>
                     <option value="ECHEQ">ECHEQ</option>
                     <option value="CHEQUE">CHEQUE</option>
-                    <option value="EFECTIVO">EFECTIVO</option>
                   </select>
                 </div>
               </div>

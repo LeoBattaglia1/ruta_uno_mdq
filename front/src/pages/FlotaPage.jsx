@@ -46,7 +46,6 @@ const EMPTY_CISTERNA = {
   anio: "",
   capacidad_litros: "43000",
   vencimiento_vtv: "",
-  vencimiento_habilitacion: "",
   estado: "ACTIVA",
 };
 
@@ -57,7 +56,7 @@ const EMPTY_IVA_CONFIG = {
 };
 
 const EMPTY_RENOVAR = {
-  tipo: "VTV",
+  tipo: "VTV_CAMION",
   nueva_fecha: "",
   fecha_pago: hoyISO(),
   importe: "",
@@ -389,12 +388,20 @@ function resolverObjetivoRegistro(srv) {
 }
 
 function evaluarVencimientosCamion(camion, cisterna) {
+  const tieneCisterna = Boolean(cisterna?.id || camion?.cisterna_patente);
   const docs = [
     {
-      nombre: "VTV",
-      valor: camion?.vencimiento_vtv || cisterna?.vencimiento_vtv,
+      nombre: "VTV camión",
+      valor: camion?.vencimiento_vtv,
+      habilitado: true,
     },
-    { nombre: "Hab.", valor: cisterna?.vencimiento_habilitacion },
+    {
+      nombre: "VTV cisterna",
+      valor: tieneCisterna
+        ? (cisterna?.vencimiento_vtv ?? camion?.cisterna_vencimiento_vtv)
+        : null,
+      habilitado: tieneCisterna,
+    },
   ];
 
   const hoy = new Date();
@@ -404,6 +411,14 @@ function evaluarVencimientosCamion(camion, cisterna) {
   let hayProximo = false;
 
   const items = docs.map((d) => {
+    if (!d.habilitado) {
+      return {
+        ...d,
+        estadoTexto: "Sin cisterna",
+        dias: null,
+        estado: "disabled",
+      };
+    }
     if (!d.valor) {
       return { ...d, estadoTexto: "Sin fecha", dias: null, estado: "none" };
     }
@@ -510,7 +525,7 @@ export default function FlotaPage() {
   const [inactivosOpen, setInactivosOpen] = useState(false);
   const dropdownInactivosRef = useRef(null);
 
-  // Modal Cisterna
+  // Modal Crear Cisterna
   const [modalCisternaOpen, setModalCisternaOpen] = useState(false);
   const [formCisterna, setFormCisterna] = useState(EMPTY_CISTERNA);
   const [filtroPatenteCamion, setFiltroPatenteCamion] = useState("");
@@ -519,14 +534,17 @@ export default function FlotaPage() {
   const [guardandoCisterna, setGuardandoCisterna] = useState(false);
   const [errorCisterna, setErrorCisterna] = useState("");
 
-  // Modal Camión
+  // Modal Editar Camión / Cisterna (2 solapas)
   const [modalCamionOpen, setModalCamionOpen] = useState(false);
+  const [tabEdicion, setTabEdicion] = useState("CAMION"); // 'CAMION' | 'CISTERNA'
   const [camionEditando, setCamionEditando] = useState(null);
   const [formCamion, setFormCamion] = useState(EMPTY_CAMION);
+  const [formEdicionCisterna, setFormEdicionCisterna] =
+    useState(EMPTY_CISTERNA);
   const [guardandoCamion, setGuardandoCamion] = useState(false);
   const [errorCamion, setErrorCamion] = useState("");
 
-  // Modal Renovar Vencimiento (2 pestañas: VTV / HABILITACION)
+  // Modal Renovar Vencimiento (2 solapas: VTV_CAMION / VTV_CISTERNA)
   const [camionRenovarObj, setCamionRenovarObj] = useState(null);
   const [modalRenovarOpen, setModalRenovarOpen] = useState(false);
   const [formRenovar, setFormRenovar] = useState(EMPTY_RENOVAR);
@@ -620,13 +638,18 @@ export default function FlotaPage() {
     return mapa;
   }, [cisternas]);
 
+  const camionesSinCisterna = useMemo(
+    () => camiones.filter((c) => !cisternaPorCamionId.has(Number(c.id))),
+    [camiones, cisternaPorCamionId],
+  );
+
   const camionesFiltradosCisterna = useMemo(() => {
     const q = filtroPatenteCamion.trim().toLowerCase();
-    if (!q) return camiones;
-    return camiones.filter((c) =>
+    if (!q) return camionesSinCisterna;
+    return camionesSinCisterna.filter((c) =>
       `${c.patente || ""} ${c.marca_modelo || ""}`.toLowerCase().includes(q),
     );
-  }, [camiones, filtroPatenteCamion]);
+  }, [camionesSinCisterna, filtroPatenteCamion]);
 
   const serviceIdsConOrdenPago = useMemo(() => {
     const ids = new Set();
@@ -675,14 +698,15 @@ export default function FlotaPage() {
       cisternaPorCamionId.get(Number(camionActivo.id)) ||
       (camionActivo.cisterna_patente
         ? {
+            id: camionActivo.cisterna_id,
             patente: camionActivo.cisterna_patente,
             vencimiento_vtv: camionActivo.cisterna_vencimiento_vtv,
-            vencimiento_habilitacion:
-              camionActivo.cisterna_vencimiento_habilitacion,
           }
         : null)
     );
   }, [camionActivo, cisternaPorCamionId]);
+
+  const tieneCisternaActiva = Boolean(cisternaActiva);
 
   const choferHabitualPorCamion = useMemo(() => {
     const mapa = new Map();
@@ -795,53 +819,11 @@ export default function FlotaPage() {
     setMostrarObservacionService(false);
   };
 
-  const abrirModalCisterna = (camionPreseleccionado = null) => {
+  const abrirModalCisterna = () => {
     setErrorCisterna("");
     setListaCamionesCisternaOpen(false);
-    const existente = camionPreseleccionado
-      ? cisternaPorCamionId.get(Number(camionPreseleccionado.id))
-      : null;
-
-    if (existente) {
-      const cmVinculado = camiones.find(
-        (c) => Number(c.id) === Number(existente.camion_id),
-      );
-      setFiltroPatenteCamion(
-        cmVinculado
-          ? `${cmVinculado.patente} — ${cmVinculado.marca_modelo || "Sin modelo"}`
-          : "",
-      );
-      setFormCisterna({
-        id: existente.id,
-        camion_id: String(existente.camion_id),
-        patente: existente.patente || "",
-        marca_modelo: existente.marca_modelo || "",
-        anio: existente.anio != null ? String(existente.anio) : "",
-        capacidad_litros:
-          existente.capacidad_litros != null
-            ? String(existente.capacidad_litros)
-            : "43000",
-        vencimiento_vtv: existente.vencimiento_vtv
-          ? String(existente.vencimiento_vtv).slice(0, 10)
-          : "",
-        vencimiento_habilitacion: existente.vencimiento_habilitacion
-          ? String(existente.vencimiento_habilitacion).slice(0, 10)
-          : "",
-        estado: existente.estado || "ACTIVA",
-      });
-    } else {
-      setFiltroPatenteCamion(
-        camionPreseleccionado
-          ? `${camionPreseleccionado.patente} — ${camionPreseleccionado.marca_modelo || "Sin modelo"}`
-          : "",
-      );
-      setFormCisterna({
-        ...EMPTY_CISTERNA,
-        camion_id: camionPreseleccionado
-          ? String(camionPreseleccionado.id)
-          : "",
-      });
-    }
+    setFiltroPatenteCamion("");
+    setFormCisterna({ ...EMPTY_CISTERNA });
     setModalCisternaOpen(true);
   };
 
@@ -849,9 +831,16 @@ export default function FlotaPage() {
     e.preventDefault();
     setErrorCisterna("");
     if (!formCisterna.camion_id) {
-      setErrorCisterna("Seleccioná un camión de la lista.");
+      setErrorCisterna(
+        "Seleccioná un camión disponible (sin cisterna asignada).",
+      );
       return;
     }
+    if (cisternaPorCamionId.has(Number(formCisterna.camion_id))) {
+      setErrorCisterna("Ese camión ya tiene una cisterna vinculada.");
+      return;
+    }
+
     setGuardandoCisterna(true);
     try {
       const payload = {
@@ -861,24 +850,14 @@ export default function FlotaPage() {
         anio: formCisterna.anio ? Number(formCisterna.anio) : null,
         capacidad_litros: Number(formCisterna.capacidad_litros),
         vencimiento_vtv: formCisterna.vencimiento_vtv || null,
-        vencimiento_habilitacion: formCisterna.vencimiento_habilitacion || null,
         estado: formCisterna.estado || "ACTIVA",
       };
 
-      if (formCisterna.id) {
-        await apiRequest(`/flota/cisternas/${formCisterna.id}`, {
-          method: "PUT",
-          body: JSON.stringify(payload),
-        });
-        setAvisoOk("Cisterna actualizada.");
-      } else {
-        await apiRequest("/flota/cisternas", {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
-        setAvisoOk("Cisterna cargada y asignada al camión.");
-      }
-
+      await apiRequest("/flota/cisternas", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      setAvisoOk("Cisterna cargada y asignada al camión.");
       setModalCisternaOpen(false);
       await cargarDatos();
     } catch (err) {
@@ -902,9 +881,14 @@ export default function FlotaPage() {
       return;
     }
 
+    const objetivoSeguro =
+      objetivo === "CISTERNA" && !tieneCisternaActiva ? "CAMION" : objetivo;
+
     if (registro) {
       const tipoReg = String(registro.tipo || tipo || "SERVICE").toUpperCase();
-      const objReg = resolverObjetivoRegistro(registro);
+      const objRegRaw = resolverObjetivoRegistro(registro);
+      const objReg =
+        objRegRaw === "CISTERNA" && !tieneCisternaActiva ? "CAMION" : objRegRaw;
       const ivaHidratado = hidratarIvaDesdeRegistro(registro);
       const montoReg = registro.importe_total ?? registro.costo;
       const obsLimpia = String(registro.observaciones || "").replace(
@@ -940,20 +924,28 @@ export default function FlotaPage() {
     }
 
     setServiceEditando(null);
-    setFormService(crearFormMantenimientoInicial(tipo, objetivo));
+    setFormService(crearFormMantenimientoInicial(tipo, objetivoSeguro));
     setMostrarObservacionService(false);
     setVistaServices("form");
   };
 
   const abrirNuevoCamion = () => {
     setCamionEditando(null);
+    setTabEdicion("CAMION");
     setFormCamion(EMPTY_CAMION);
+    setFormEdicionCisterna(EMPTY_CISTERNA);
     setErrorCamion("");
     setModalCamionOpen(true);
   };
 
-  const abrirEditarCamion = (cm) => {
+  const abrirEditarCamion = (cm, tabInicial = "CAMION") => {
+    const ci = cisternaPorCamionId.get(Number(cm.id));
+    const tieneCi = Boolean(ci);
+
     setCamionEditando(cm);
+    setTabEdicion(
+      tabInicial === "CISTERNA" && !tieneCi ? "CAMION" : tabInicial,
+    );
     setFormCamion({
       patente: cm.patente || "",
       marca_modelo: cm.marca_modelo || "",
@@ -962,22 +954,45 @@ export default function FlotaPage() {
         ? String(cm.vencimiento_vtv).slice(0, 10)
         : "",
     });
+    setFormEdicionCisterna(
+      ci
+        ? {
+            id: ci.id,
+            camion_id: String(ci.camion_id),
+            patente: ci.patente || "",
+            marca_modelo: ci.marca_modelo || "",
+            anio: ci.anio != null ? String(ci.anio) : "",
+            capacidad_litros:
+              ci.capacidad_litros != null
+                ? String(ci.capacidad_litros)
+                : "43000",
+            vencimiento_vtv: ci.vencimiento_vtv
+              ? String(ci.vencimiento_vtv).slice(0, 10)
+              : "",
+            estado: ci.estado || "ACTIVA",
+          }
+        : EMPTY_CISTERNA,
+    );
     setErrorCamion("");
     setModalCamionOpen(true);
   };
 
-  const abrirModalRenovar = (cm, tipoInicial = "VTV") => {
+  const abrirModalRenovar = (cm, tipoInicial = "VTV_CAMION") => {
     if (!cm) return;
+    const ci = cisternaPorCamionId.get(Number(cm.id));
+    const tieneCi = Boolean(ci?.id || cm.cisterna_patente);
+    const tipoSeguro =
+      tipoInicial === "VTV_CISTERNA" && !tieneCi ? "VTV_CAMION" : tipoInicial;
+
     setCamionRenovarObj(cm);
     setErrorRenovacion("");
-    const ci = cisternaPorCamionId.get(Number(cm.id));
     const fechaDoc =
-      tipoInicial === "HABILITACION"
-        ? ci?.vencimiento_habilitacion || cm.cisterna_vencimiento_habilitacion
-        : cm.vencimiento_vtv || ci?.vencimiento_vtv;
+      tipoSeguro === "VTV_CISTERNA"
+        ? (ci?.vencimiento_vtv ?? cm.cisterna_vencimiento_vtv)
+        : cm.vencimiento_vtv;
     setFormRenovar({
       ...EMPTY_RENOVAR,
-      tipo: tipoInicial,
+      tipo: tipoSeguro,
       fecha_pago: hoyISO(),
       nueva_fecha: fechaDoc ? String(fechaDoc).slice(0, 10) : "",
     });
@@ -989,6 +1004,16 @@ export default function FlotaPage() {
     e.preventDefault();
     const objetivo = camionRenovarObj || camionActivo;
     if (!objetivo) return;
+
+    const ci = cisternaPorCamionId.get(Number(objetivo.id));
+    const tieneCi = Boolean(ci?.id || objetivo.cisterna_patente);
+    if (formRenovar.tipo === "VTV_CISTERNA" && !tieneCi) {
+      setErrorRenovacion(
+        "Este camión no tiene cisterna asignada para renovar su VTV.",
+      );
+      return;
+    }
+
     setErrorRenovacion("");
     setAvisoOk("");
     setGuardandoRenovacion(true);
@@ -1040,11 +1065,13 @@ export default function FlotaPage() {
       }
       await cargarDatos();
 
+      const labelDoc =
+        formRenovar.tipo === "VTV_CISTERNA" ? "VTV cisterna" : "VTV camión";
       setModalRenovarOpen(false);
       setAvisoOk(
         importeNum > 0
-          ? `${formRenovar.tipo} renovada y registrada en compras/gastos y órdenes de pago.`
-          : `${formRenovar.tipo} renovada.`,
+          ? `${labelDoc} renovada y registrada en compras/gastos y órdenes de pago.`
+          : `${labelDoc} renovada.`,
       );
     } catch (err) {
       setErrorRenovacion(err.message || "No se pudo renovar el vencimiento");
@@ -1184,34 +1211,59 @@ export default function FlotaPage() {
     }));
   };
 
-  const handleGuardarCamion = async (e) => {
+  const handleGuardarEdicion = async (e) => {
     e.preventDefault();
     setErrorCamion("");
     setGuardandoCamion(true);
 
-    const payload = {
-      patente: formCamion.patente.trim().toUpperCase(),
-      marca_modelo: formCamion.marca_modelo.trim() || null,
-      anio: formCamion.anio ? Number(formCamion.anio) : null,
-      vencimiento_vtv: formCamion.vencimiento_vtv || null,
-    };
-
     try {
-      if (camionEditando?.id) {
-        await apiRequest(`/flota/camiones/${camionEditando.id}`, {
+      if (camionEditando?.id && tabEdicion === "CISTERNA") {
+        if (!formEdicionCisterna.id) {
+          setErrorCamion("Este camión no tiene cisterna asignada.");
+          return;
+        }
+        const payloadCisterna = {
+          camion_id: Number(camionEditando.id),
+          patente: formEdicionCisterna.patente.trim().toUpperCase(),
+          marca_modelo: formEdicionCisterna.marca_modelo.trim() || null,
+          anio: formEdicionCisterna.anio
+            ? Number(formEdicionCisterna.anio)
+            : null,
+          capacidad_litros: Number(formEdicionCisterna.capacidad_litros),
+          vencimiento_vtv: formEdicionCisterna.vencimiento_vtv || null,
+          estado: formEdicionCisterna.estado || "ACTIVA",
+        };
+        await apiRequest(`/flota/cisternas/${formEdicionCisterna.id}`, {
           method: "PUT",
-          body: JSON.stringify(payload),
+          body: JSON.stringify(payloadCisterna),
         });
+        setAvisoOk("Cisterna actualizada.");
       } else {
-        await apiRequest("/flota/camiones", {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
+        const payloadCamion = {
+          patente: formCamion.patente.trim().toUpperCase(),
+          marca_modelo: formCamion.marca_modelo.trim() || null,
+          anio: formCamion.anio ? Number(formCamion.anio) : null,
+          vencimiento_vtv: formCamion.vencimiento_vtv || null,
+        };
+        if (camionEditando?.id) {
+          await apiRequest(`/flota/camiones/${camionEditando.id}`, {
+            method: "PUT",
+            body: JSON.stringify(payloadCamion),
+          });
+          setAvisoOk("Camión actualizado.");
+        } else {
+          await apiRequest("/flota/camiones", {
+            method: "POST",
+            body: JSON.stringify(payloadCamion),
+          });
+          setAvisoOk("Camión creado.");
+        }
       }
+
       await cargarDatos();
       setModalCamionOpen(false);
     } catch (err) {
-      setErrorCamion(err.message || "No se pudo guardar el camión");
+      setErrorCamion(err.message || "No se pudo guardar los cambios");
     } finally {
       setGuardandoCamion(false);
     }
@@ -1233,6 +1285,7 @@ export default function FlotaPage() {
       if (nuevoActivo === 0 && Number(camionSeleccionadoId) === Number(cm.id)) {
         setCamionSeleccionadoId(null);
       }
+      setModalCamionOpen(false);
     } catch (err) {
       setError(err.message || "No se pudo actualizar el estado del camión");
     }
@@ -1383,8 +1436,13 @@ export default function FlotaPage() {
       return;
     }
 
+    const objetivoFinal =
+      formService.objetivo === "CISTERNA" && !tieneCisternaActiva
+        ? "CAMION"
+        : formService.objetivo;
+
     const esService = formService.tipo === "SERVICE";
-    const esCamion = formService.objetivo === "CAMION";
+    const esCamion = objetivoFinal === "CAMION";
     const kmNum =
       esService && esCamion && formService.kilometros !== ""
         ? Number(formService.kilometros)
@@ -1424,7 +1482,7 @@ export default function FlotaPage() {
 
       const payload = {
         camion_id: Number(camionActivo.id),
-        objetivo: formService.objetivo,
+        objetivo: objetivoFinal,
         proveedor_id:
           !esOtro && formService.proveedor_id
             ? Number(formService.proveedor_id)
@@ -1456,7 +1514,7 @@ export default function FlotaPage() {
           prev.map((s) =>
             Number(s.id) === Number(serviceEditando.id)
               ? actualizado?.id
-                ? { ...actualizado, objetivo: formService.objetivo }
+                ? { ...actualizado, objetivo: objetivoFinal }
                 : {
                     ...s,
                     ...payload,
@@ -1496,7 +1554,7 @@ export default function FlotaPage() {
 
       setServiceEditando(null);
       setFormService(
-        crearFormMantenimientoInicial(formService.tipo, formService.objetivo),
+        crearFormMantenimientoInicial(formService.tipo, objetivoFinal),
       );
       setMostrarObservacionService(false);
       setVistaServices("historial");
@@ -1537,6 +1595,13 @@ export default function FlotaPage() {
   };
 
   const camionRenovarObjetivo = camionRenovarObj || camionActivo;
+  const cisternaRenovarObjetivo = camionRenovarObjetivo
+    ? cisternaPorCamionId.get(Number(camionRenovarObjetivo.id)) ||
+      (camionRenovarObjetivo.cisterna_patente
+        ? { patente: camionRenovarObjetivo.cisterna_patente }
+        : null)
+    : null;
+  const tieneCisternaRenovar = Boolean(cisternaRenovarObjetivo);
 
   const tituloDetalleCamion = camionActivo
     ? [
@@ -1647,15 +1712,6 @@ export default function FlotaPage() {
 
               <button
                 type="button"
-                onClick={() => abrirModalCisterna(null)}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-sm transition cursor-pointer"
-              >
-                <Container className="w-4 h-4" />
-                Cargar cisterna
-              </button>
-
-              <button
-                type="button"
                 onClick={() => abrirModalCombustible(null)}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-white shadow-sm transition cursor-pointer"
               >
@@ -1663,14 +1719,25 @@ export default function FlotaPage() {
                 Registrar carga combustible
               </button>
 
-              <button
-                type="button"
-                onClick={abrirNuevoCamion}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 transition cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                Nuevo camión
-              </button>
+              <div className="inline-flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={abrirNuevoCamion}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 transition cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  Nuevo camión
+                </button>
+
+                <button
+                  type="button"
+                  onClick={abrirModalCisterna}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-sm transition cursor-pointer"
+                >
+                  <Container className="w-4 h-4" />
+                  Cargar cisterna
+                </button>
+              </div>
             </>
           ) : (
             <div className="flex items-center gap-2 bg-white/95 px-3.5 py-1.5 rounded-2xl text-slate-800 shadow-2xs">
@@ -1787,9 +1854,9 @@ export default function FlotaPage() {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            abrirEditarCamion(cm);
+                            abrirEditarCamion(cm, "CAMION");
                           }}
-                          title="Editar camión y VTV"
+                          title="Editar camión y cisterna"
                           className="absolute top-2.5 right-2.5 p-2 rounded-xl bg-white/90 hover:bg-white text-slate-700 shadow-sm transition cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5" />
@@ -1843,9 +1910,9 @@ export default function FlotaPage() {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          abrirModalRenovar(cm, "VTV");
+                          abrirModalRenovar(cm, "VTV_CAMION");
                         }}
-                        title="Actualizar VTV o Habilitación y registrar pago"
+                        title="Actualizar VTV de camión o cisterna y registrar pago"
                         className={`w-full text-left rounded-2xl border-2 px-3 py-2 space-y-1.5 transition cursor-pointer ${vencInfo.boxClass}`}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -1879,7 +1946,9 @@ export default function FlotaPage() {
                                     ? "text-rose-700 font-extrabold"
                                     : item.estado === "proximo"
                                       ? "text-amber-800 font-extrabold"
-                                      : ""
+                                      : item.estado === "disabled"
+                                        ? "text-slate-400 italic"
+                                        : ""
                                 }`}
                               >
                                 {item.estadoTexto}
@@ -2125,23 +2194,38 @@ export default function FlotaPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
+                      disabled={!tieneCisternaActiva}
+                      title={
+                        !tieneCisternaActiva
+                          ? "Este camión no tiene cisterna asignada"
+                          : "Aplicar a cisterna"
+                      }
+                      onClick={() => {
+                        if (!tieneCisternaActiva) return;
                         setFormService((prev) => ({
                           ...prev,
                           objetivo: "CISTERNA",
                           kilometros: "",
                           proximo_service_km: "",
-                        }))
-                      }
-                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-                        formService.objetivo === "CISTERNA"
-                          ? "bg-cyan-700 text-white shadow-2xs"
-                          : "text-slate-600 hover:text-slate-900"
+                        }));
+                      }}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition ${
+                        !tieneCisternaActiva
+                          ? "text-slate-400 bg-slate-200/60 cursor-not-allowed opacity-60"
+                          : formService.objetivo === "CISTERNA"
+                            ? "bg-cyan-700 text-white shadow-2xs cursor-pointer"
+                            : "text-slate-600 hover:text-slate-900 cursor-pointer"
                       }`}
                     >
                       Cisterna
                     </button>
                   </div>
+                  {!tieneCisternaActiva && (
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Sin cisterna asignada: solo podés cargar servicios o
+                      reparaciones para el camión.
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -2547,14 +2631,14 @@ export default function FlotaPage() {
         </div>
       )}
 
-      {/* Modal Cargar / Editar Cisterna */}
+      {/* Modal Cargar Cisterna */}
       {modalCisternaOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-cyan-50/70">
               <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
                 <Container className="w-4 h-4 text-cyan-700" />
-                {formCisterna.id ? "Editar cisterna" : "Cargar cisterna"}
+                Cargar cisterna
               </h2>
               <button
                 type="button"
@@ -2580,13 +2664,14 @@ export default function FlotaPage() {
 
               <div className="space-y-1.5 relative">
                 <label className="block text-xs font-semibold text-slate-600">
-                  Camión asignado (obligatorio) *
+                  Camión sin cisterna asignada *
                 </label>
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     required
+                    disabled={camionesSinCisterna.length === 0}
                     value={filtroPatenteCamion}
                     onFocus={() => setListaCamionesCisternaOpen(true)}
                     onChange={(e) => {
@@ -2594,45 +2679,50 @@ export default function FlotaPage() {
                       setListaCamionesCisternaOpen(true);
                       setFormCisterna((prev) => ({ ...prev, camion_id: "" }));
                     }}
-                    placeholder="Escribí patente o modelo..."
-                    className="w-full pl-8 pr-3 py-2 rounded-2xl bg-white border border-slate-200 font-semibold text-[16px] sm:text-sm"
+                    placeholder={
+                      camionesSinCisterna.length === 0
+                        ? "Todos los camiones ya tienen cisterna"
+                        : "Escribí patente o modelo..."
+                    }
+                    className="w-full pl-8 pr-3 py-2 rounded-2xl bg-white border border-slate-200 font-semibold text-[16px] sm:text-sm disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
 
-                {listaCamionesCisternaOpen && (
-                  <div className="absolute left-0 right-0 mt-1 max-h-48 overflow-y-auto rounded-2xl bg-white border border-slate-200 shadow-lg z-30 divide-y divide-slate-100">
-                    {camionesFiltradosCisterna.length === 0 ? (
-                      <p className="px-3 py-2.5 text-xs text-slate-400">
-                        Sin coincidencias
-                      </p>
-                    ) : (
-                      camionesFiltradosCisterna.map((cm) => (
-                        <button
-                          key={cm.id}
-                          type="button"
-                          onClick={() => {
-                            setFormCisterna((prev) => ({
-                              ...prev,
-                              camion_id: String(cm.id),
-                            }));
-                            setFiltroPatenteCamion(
-                              `${cm.patente} — ${cm.marca_modelo || "Sin modelo"}`,
-                            );
-                            setListaCamionesCisternaOpen(false);
-                          }}
-                          className="w-full text-left px-3 py-2 text-xs hover:bg-cyan-50 flex items-center justify-between cursor-pointer"
-                        >
-                          <span className="font-bold text-slate-800">
-                            {cm.patente}
-                          </span>
-                          <span className="text-slate-500">
-                            {cm.marca_modelo || "Sin modelo"}
-                          </span>
-                        </button>
-                      ))
-                    )}
-                  </div>
-                )}
+                {listaCamionesCisternaOpen &&
+                  camionesSinCisterna.length > 0 && (
+                    <div className="absolute left-0 right-0 mt-1 max-h-48 overflow-y-auto rounded-2xl bg-white border border-slate-200 shadow-lg z-30 divide-y divide-slate-100">
+                      {camionesFiltradosCisterna.length === 0 ? (
+                        <p className="px-3 py-2.5 text-xs text-slate-400">
+                          Sin coincidencias entre camiones libres
+                        </p>
+                      ) : (
+                        camionesFiltradosCisterna.map((cm) => (
+                          <button
+                            key={cm.id}
+                            type="button"
+                            onClick={() => {
+                              setFormCisterna((prev) => ({
+                                ...prev,
+                                camion_id: String(cm.id),
+                              }));
+                              setFiltroPatenteCamion(
+                                `${cm.patente} — ${cm.marca_modelo || "Sin modelo"}`,
+                              );
+                              setListaCamionesCisternaOpen(false);
+                            }}
+                            className="w-full text-left px-3 py-2 text-xs hover:bg-cyan-50 flex items-center justify-between cursor-pointer"
+                          >
+                            <span className="font-bold text-slate-800">
+                              {cm.patente}
+                            </span>
+                            <span className="text-slate-500">
+                              {cm.marca_modelo || "Sin modelo"}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2711,40 +2801,21 @@ export default function FlotaPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Venc. VTV (opcional)
-                  </label>
-                  <input
-                    type="date"
-                    value={formCisterna.vencimiento_vtv}
-                    onChange={(e) =>
-                      setFormCisterna((prev) => ({
-                        ...prev,
-                        vencimiento_vtv: e.target.value,
-                      }))
-                    }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Venc. Habilitación (opcional)
-                  </label>
-                  <input
-                    type="date"
-                    value={formCisterna.vencimiento_habilitacion}
-                    onChange={(e) =>
-                      setFormCisterna((prev) => ({
-                        ...prev,
-                        vencimiento_habilitacion: e.target.value,
-                      }))
-                    }
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-xs"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Venc. VTV cisterna (opcional)
+                </label>
+                <input
+                  type="date"
+                  value={formCisterna.vencimiento_vtv}
+                  onChange={(e) =>
+                    setFormCisterna((prev) => ({
+                      ...prev,
+                      vencimiento_vtv: e.target.value,
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-xs"
+                />
               </div>
 
               <div className="pt-2 flex justify-end gap-2">
@@ -2760,7 +2831,9 @@ export default function FlotaPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={guardandoCisterna}
+                  disabled={
+                    guardandoCisterna || camionesSinCisterna.length === 0
+                  }
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl font-semibold bg-cyan-600 hover:bg-cyan-700 text-white disabled:opacity-60 cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
@@ -2772,13 +2845,13 @@ export default function FlotaPage() {
         </div>
       )}
 
-      {/* Modal Renovar Vencimiento (2 pestañas: VTV / Habilitación) */}
+      {/* Modal Renovar Vencimiento (2 solapas: Camión / Cisterna - ambas VTV) */}
       {modalRenovarOpen && camionRenovarObjetivo && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-emerald-50/70">
               <h2 className="text-base font-bold text-slate-800">
-                Vencimientos ·{" "}
+                Vencimientos VTV ·{" "}
                 {camionRenovarObjetivo.marca_modelo ||
                   camionRenovarObjetivo.patente}
               </h2>
@@ -2803,36 +2876,48 @@ export default function FlotaPage() {
 
               <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-100">
                 {[
-                  { key: "VTV", label: "VTV" },
-                  { key: "HABILITACION", label: "Habilitación" },
+                  {
+                    key: "VTV_CAMION",
+                    label: "Camión",
+                    disabled: false,
+                    fecha: camionRenovarObjetivo.vencimiento_vtv,
+                  },
+                  {
+                    key: "VTV_CISTERNA",
+                    label: "Cisterna",
+                    disabled: !tieneCisternaRenovar,
+                    fecha:
+                      cisternaRenovarObjetivo?.vencimiento_vtv ??
+                      camionRenovarObjetivo.cisterna_vencimiento_vtv,
+                  },
                 ].map((tabDoc) => {
                   const active = formRenovar.tipo === tabDoc.key;
-                  const ci = cisternaPorCamionId.get(
-                    Number(camionRenovarObjetivo.id),
-                  );
-                  const fechaDoc =
-                    tabDoc.key === "HABILITACION"
-                      ? ci?.vencimiento_habilitacion ||
-                        camionRenovarObjetivo.cisterna_vencimiento_habilitacion
-                      : camionRenovarObjetivo.vencimiento_vtv ||
-                        ci?.vencimiento_vtv;
                   return (
                     <button
                       key={tabDoc.key}
                       type="button"
-                      onClick={() =>
+                      disabled={tabDoc.disabled}
+                      title={
+                        tabDoc.disabled
+                          ? "Este camión no tiene cisterna asignada"
+                          : `Renovar ${tabDoc.label}`
+                      }
+                      onClick={() => {
+                        if (tabDoc.disabled) return;
                         setFormRenovar((prev) => ({
                           ...prev,
                           tipo: tabDoc.key,
-                          nueva_fecha: fechaDoc
-                            ? String(fechaDoc).slice(0, 10)
+                          nueva_fecha: tabDoc.fecha
+                            ? String(tabDoc.fecha).slice(0, 10)
                             : "",
-                        }))
-                      }
-                      className={`py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                        active
-                          ? "bg-emerald-600 text-white shadow-xs"
-                          : "text-slate-600 hover:text-slate-900"
+                        }));
+                      }}
+                      className={`py-2 rounded-xl text-xs font-bold transition ${
+                        tabDoc.disabled
+                          ? "text-slate-400 bg-slate-200/70 cursor-not-allowed opacity-60"
+                          : active
+                            ? "bg-emerald-600 text-white shadow-xs cursor-pointer"
+                            : "text-slate-600 hover:text-slate-900 cursor-pointer"
                       }`}
                     >
                       {tabDoc.label}
@@ -2844,7 +2929,7 @@ export default function FlotaPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Nuevo vencimiento *
+                    Nuevo vencimiento VTV *
                   </label>
                   <input
                     type="date"
@@ -2988,7 +3073,7 @@ export default function FlotaPage() {
                     </div>
                     <input
                       type="text"
-                      placeholder="Ej. Planta VTV, habilitación..."
+                      placeholder="Ej. Planta VTV..."
                       value={formRenovar.observaciones}
                       onChange={(e) =>
                         setFormRenovar((prev) => ({
@@ -3316,14 +3401,22 @@ export default function FlotaPage() {
         </div>
       )}
 
-      {/* Modal Nuevo / Editar Camión */}
+      {/* Modal Nuevo / Editar Camión y Cisterna (2 solapas) */}
       {modalCamionOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-xl rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
               <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
-                <Truck className="w-4 h-4 text-sky-700" />
-                {camionEditando ? "Editar camión y VTV" : "Nuevo camión"}
+                {tabEdicion === "CISTERNA" ? (
+                  <Container className="w-4 h-4 text-cyan-700" />
+                ) : (
+                  <Truck className="w-4 h-4 text-sky-700" />
+                )}
+                {camionEditando
+                  ? tabEdicion === "CISTERNA"
+                    ? "Editar cisterna"
+                    : "Editar camión"
+                  : "Nuevo camión"}
               </h2>
               <button
                 type="button"
@@ -3334,80 +3427,222 @@ export default function FlotaPage() {
               </button>
             </div>
 
-            <form onSubmit={handleGuardarCamion} className="p-5 space-y-4">
+            <form onSubmit={handleGuardarEdicion} className="p-5 space-y-4">
               {errorCamion && (
                 <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
                   {errorCamion}
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Patente *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={formCamion.patente}
-                    onChange={(e) =>
-                      setFormCamion({ ...formCamion, patente: e.target.value })
+              {camionEditando && (
+                <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorCamion("");
+                      setTabEdicion("CAMION");
+                    }}
+                    className={`py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                      tabEdicion === "CAMION"
+                        ? "bg-sky-700 text-white shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Camión
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!formEdicionCisterna?.id}
+                    title={
+                      !formEdicionCisterna?.id
+                        ? "Este camión no tiene cisterna asignada"
+                        : "Editar cisterna vinculada"
                     }
-                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm uppercase font-bold"
-                  />
+                    onClick={() => {
+                      if (!formEdicionCisterna?.id) return;
+                      setErrorCamion("");
+                      setTabEdicion("CISTERNA");
+                    }}
+                    className={`py-2 rounded-xl text-xs font-bold transition ${
+                      !formEdicionCisterna?.id
+                        ? "text-slate-400 bg-slate-200/70 cursor-not-allowed opacity-60"
+                        : tabEdicion === "CISTERNA"
+                          ? "bg-cyan-700 text-white shadow-xs cursor-pointer"
+                          : "text-slate-600 hover:text-slate-900 cursor-pointer"
+                    }`}
+                  >
+                    Cisterna
+                  </button>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Marca y modelo
-                  </label>
-                  <input
-                    type="text"
-                    value={formCamion.marca_modelo}
-                    onChange={(e) =>
-                      setFormCamion({
-                        ...formCamion,
-                        marca_modelo: e.target.value,
-                      })
-                    }
-                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
-                  />
-                </div>
-              </div>
+              )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Año
-                  </label>
-                  <input
-                    type="number"
-                    value={formCamion.anio}
-                    onChange={(e) =>
-                      setFormCamion({ ...formCamion, anio: e.target.value })
-                    }
-                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Venc. VTV
-                  </label>
-                  <input
-                    type="date"
-                    value={formCamion.vencimiento_vtv}
-                    onChange={(e) =>
-                      setFormCamion({
-                        ...formCamion,
-                        vencimiento_vtv: e.target.value,
-                      })
-                    }
-                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-xs"
-                  />
-                </div>
-              </div>
+              {tabEdicion === "CISTERNA" && camionEditando ? (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Patente cisterna *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={formEdicionCisterna.patente}
+                        onChange={(e) =>
+                          setFormEdicionCisterna((prev) => ({
+                            ...prev,
+                            patente: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm uppercase font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Capacidad (litros) *
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="1"
+                        required
+                        value={formEdicionCisterna.capacidad_litros}
+                        onChange={(e) =>
+                          setFormEdicionCisterna((prev) => ({
+                            ...prev,
+                            capacidad_litros: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Marca y modelo
+                      </label>
+                      <input
+                        type="text"
+                        value={formEdicionCisterna.marca_modelo}
+                        onChange={(e) =>
+                          setFormEdicionCisterna((prev) => ({
+                            ...prev,
+                            marca_modelo: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Año
+                      </label>
+                      <input
+                        type="number"
+                        value={formEdicionCisterna.anio}
+                        onChange={(e) =>
+                          setFormEdicionCisterna((prev) => ({
+                            ...prev,
+                            anio: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Venc. VTV cisterna
+                    </label>
+                    <input
+                      type="date"
+                      value={formEdicionCisterna.vencimiento_vtv}
+                      onChange={(e) =>
+                        setFormEdicionCisterna((prev) => ({
+                          ...prev,
+                          vencimiento_vtv: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-xs"
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Patente *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={formCamion.patente}
+                        onChange={(e) =>
+                          setFormCamion({
+                            ...formCamion,
+                            patente: e.target.value,
+                          })
+                        }
+                        className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm uppercase font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Marca y modelo
+                      </label>
+                      <input
+                        type="text"
+                        value={formCamion.marca_modelo}
+                        onChange={(e) =>
+                          setFormCamion({
+                            ...formCamion,
+                            marca_modelo: e.target.value,
+                          })
+                        }
+                        className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Año
+                      </label>
+                      <input
+                        type="number"
+                        value={formCamion.anio}
+                        onChange={(e) =>
+                          setFormCamion({ ...formCamion, anio: e.target.value })
+                        }
+                        className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Venc. VTV
+                      </label>
+                      <input
+                        type="date"
+                        value={formCamion.vencimiento_vtv}
+                        onChange={(e) =>
+                          setFormCamion({
+                            ...formCamion,
+                            vencimiento_vtv: e.target.value,
+                          })
+                        }
+                        className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-[16px] sm:text-xs"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
 
               <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
-                {camionEditando ? (
+                {camionEditando && tabEdicion === "CAMION" ? (
                   <button
                     type="button"
                     onClick={() => handleCambiarEstadoCamion(camionEditando, 0)}

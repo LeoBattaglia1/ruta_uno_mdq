@@ -11,12 +11,16 @@ import {
   Plus,
   Scale,
   Search,
+  Trash2,
   Truck,
   Wrench,
   X,
 } from "lucide-react";
+import { useLocation } from "react-router-dom";
 import { apiRequest } from "../api/client";
 import BuscadorProveedor from "../components/BuscadorProveedor";
+
+const TIPOS_PAGO = ["TRANSFERENCIA", "CHEQUE", "ECHEQ"];
 
 function hoyISO() {
   const ahora = new Date();
@@ -89,6 +93,21 @@ function toNum(v) {
   if (v == null || v === "") return 0;
   const n = Number(String(v).replace(",", "."));
   return Number.isFinite(n) ? n : 0;
+}
+
+function esTipoCheque(tipo) {
+  return ["CHEQUE", "ECHEQ"].includes(String(tipo || "").toUpperCase());
+}
+
+function nuevaFilaPago(tipo_pago = "TRANSFERENCIA", importe = "") {
+  return {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    tipo_pago: TIPOS_PAGO.includes(tipo_pago) ? tipo_pago : "TRANSFERENCIA",
+    importe: importe === "" ? "" : String(importe),
+    numero_comprobante: "",
+    banco: "",
+    fecha_vencimiento: "",
+  };
 }
 
 function desglosePrefactura(pf) {
@@ -263,9 +282,10 @@ function prorratearSeleccionServices(
 const EMPTY_ORDEN_PAGO = {
   modo: "GASTO",
   consumo_id: null,
-  proveedor_modo: "SIN_PROVEEDOR", // "SIN_PROVEEDOR" | "CATALOGO" | "OTRO"
+  proveedor_modo: "SIN_PROVEEDOR",
   proveedor_id: "",
   camion_id: "",
+  cisterna_id: "",
   fecha: hoyISO(),
   metodo_pago: "TRANSFERENCIA",
   condicion_iva: "INCLUIDO_21",
@@ -278,30 +298,19 @@ const EMPTY_ORDEN_PAGO = {
   services_seleccionados: {},
 };
 
-const EMPTY_COBRO = {
-  cliente_id: "",
-  viaje_id: "",
-  fecha: hoyISO(),
-  tipo_pago: "TRANSFERENCIA",
-  numero_comprobante: "",
-  banco: "",
-  fecha_vencimiento: "",
-  importe: "",
-  observaciones: "",
-};
-
 export default function FinanzasPage() {
   const [clientes, setClientes] = useState([]);
   const [proveedores, setProveedores] = useState([]);
   const [choferes, setChoferes] = useState([]);
   const [camiones, setCamiones] = useState([]);
+  const [cisternas, setCisternas] = useState([]);
   const [estaciones, setEstaciones] = useState([]);
   const [viajes, setViajes] = useState([]);
   const [consumos, setConsumos] = useState([]);
   const [services, setServices] = useState([]);
   const [ordenesPago, setOrdenesPago] = useState([]);
   const [novedadesChofer, setNovedadesChofer] = useState([]);
-
+  const location = useLocation();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [avisoOk, setAvisoOk] = useState("");
@@ -314,8 +323,23 @@ export default function FinanzasPage() {
   const [fechaDiaResumen, setFechaDiaResumen] = useState(hoyISO);
 
   const [clienteExpandidoId, setClienteExpandidoId] = useState(null);
+
+  // Saldar cuenta con múltiples métodos de pago
   const [confirmSaldarCuenta, setConfirmSaldarCuenta] = useState(null);
+  const [filasPagoSaldar, setFilasPagoSaldar] = useState(() => [
+    nuevaFilaPago("TRANSFERENCIA", ""),
+  ]);
+  const [obsSaldar, setObsSaldar] = useState("");
   const [saldandoClienteId, setSaldandoClienteId] = useState(null);
+
+  // Cobrar viaje individual con múltiples métodos de pago
+  const [viajeACobrar, setViajeACobrar] = useState(null);
+  const [fechaCobroViaje, setFechaCobroViaje] = useState(() => hoyISO());
+  const [filasPagoViaje, setFilasPagoViaje] = useState(() => [
+    nuevaFilaPago("TRANSFERENCIA", ""),
+  ]);
+  const [obsCobroViaje, setObsCobroViaje] = useState("");
+  const [guardandoCobroViaje, setGuardandoCobroViaje] = useState(false);
 
   const [modalPagoOpen, setModalPagoOpen] = useState(false);
   const [formPago, setFormPago] = useState(EMPTY_ORDEN_PAGO);
@@ -326,40 +350,51 @@ export default function FinanzasPage() {
   const [textoObsOrden, setTextoObsOrden] = useState("");
   const [guardandoObsOrdenId, setGuardandoObsOrdenId] = useState(null);
 
-  const [modalCobroOpen, setModalCobroOpen] = useState(false);
-  const [formCobro, setFormCobro] = useState(EMPTY_COBRO);
-  const [guardandoCobro, setGuardandoCobro] = useState(false);
-
   const cargarTodo = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const [clis, provs, chs, cams, ests, vjs, cons, srvs, ordenes, novs] =
-        await Promise.all([
-          apiRequest("/catalogos/clientes").catch(() => []),
-          apiRequest("/catalogos/proveedores").catch(() => []),
-          apiRequest("/flota/choferes?incluirInactivos=1").catch(() =>
-            apiRequest("/flota/choferes").catch(() => []),
+      const [
+        clis,
+        provs,
+        chs,
+        cams,
+        cists,
+        ests,
+        vjs,
+        cons,
+        srvs,
+        ordenes,
+        novs,
+      ] = await Promise.all([
+        apiRequest("/catalogos/clientes").catch(() => []),
+        apiRequest("/catalogos/proveedores").catch(() => []),
+        apiRequest("/flota/choferes?incluirInactivos=1").catch(() =>
+          apiRequest("/flota/choferes").catch(() => []),
+        ),
+        apiRequest("/flota/camiones").catch(() =>
+          apiRequest("/catalogos/camiones").catch(() => []),
+        ),
+        apiRequest("/flota/cisternas").catch(() =>
+          apiRequest("/catalogos/cisternas").catch(() => []),
+        ),
+        apiRequest("/catalogos/estaciones-cliente").catch(() => []),
+        apiRequest("/viajes").catch(() => []),
+        apiRequest("/flota/consumos").catch(() => []),
+        apiRequest("/flota/services").catch(() => []),
+        apiRequest("/finanzas/ordenes-pago").catch(() => []),
+        apiRequest("/finanzas/novedades-chofer").catch(() =>
+          apiRequest("/flota/novedades-chofer").catch(() =>
+            apiRequest("/choferes/novedades-chofer").catch(() => []),
           ),
-          apiRequest("/flota/camiones").catch(() =>
-            apiRequest("/catalogos/camiones").catch(() => []),
-          ),
-          apiRequest("/catalogos/estaciones-cliente").catch(() => []),
-          apiRequest("/viajes").catch(() => []),
-          apiRequest("/flota/consumos").catch(() => []),
-          apiRequest("/flota/services").catch(() => []),
-          apiRequest("/finanzas/ordenes-pago").catch(() => []),
-          apiRequest("/finanzas/novedades-chofer").catch(() =>
-            apiRequest("/flota/novedades-chofer").catch(() =>
-              apiRequest("/choferes/novedades-chofer").catch(() => []),
-            ),
-          ),
-        ]);
+        ),
+      ]);
 
       setClientes(Array.isArray(clis) ? clis : []);
       setProveedores(Array.isArray(provs) ? provs : []);
       setChoferes(Array.isArray(chs) ? chs : []);
       setCamiones(Array.isArray(cams) ? cams : []);
+      setCisternas(Array.isArray(cists) ? cists : []);
       setEstaciones(Array.isArray(ests) ? ests : []);
       setViajes(Array.isArray(vjs) ? vjs : []);
       setConsumos(Array.isArray(cons) ? cons : []);
@@ -385,7 +420,6 @@ export default function FinanzasPage() {
     () => new Map(proveedores.map((p) => [Number(p.id), p])),
     [proveedores],
   );
-
   const mapaChoferes = useMemo(
     () =>
       new Map(
@@ -401,23 +435,50 @@ export default function FinanzasPage() {
       new Map(
         camiones.map((cm) => [
           Number(cm.id),
-          cm.marca_modelo ||
-            cm.patente ||
-            cm.dominio ||
-            cm.nombre ||
-            `Camión #${cm.id}`,
+          cm.patente || cm.marca_modelo || cm.dominio || `Camión #${cm.id}`,
         ]),
       ),
     [camiones],
   );
+  const mapaCisternas = useMemo(
+    () =>
+      new Map(
+        cisternas.map((ci) => [
+          Number(ci.id),
+          ci.patente || ci.marca_modelo || `Cisterna #${ci.id}`,
+        ]),
+      ),
+    [cisternas],
+  );
 
   const etiquetaCamion = useCallback(
     (item) =>
-      item?.camion_marca_modelo ||
-      mapaCamiones.get(Number(item?.camion_id)) ||
       item?.camion_patente ||
+      mapaCamiones.get(Number(item?.camion_id)) ||
+      item?.camion_marca_modelo ||
       `Camión #${item?.camion_id}`,
     [mapaCamiones],
+  );
+
+  const describirUnidadService = useCallback(
+    (s) => {
+      if (s?.cisterna_id) {
+        const patente =
+          s.cisterna_patente ||
+          mapaCisternas.get(Number(s.cisterna_id)) ||
+          `Cisterna #${s.cisterna_id}`;
+        return `Cisterna · ${patente}`;
+      }
+      if (s?.camion_id) {
+        const patente =
+          s.camion_patente ||
+          mapaCamiones.get(Number(s.camion_id)) ||
+          `Camión #${s.camion_id}`;
+        return `Camión · ${patente}`;
+      }
+      return "Unidad sin especificar";
+    },
+    [mapaCamiones, mapaCisternas],
   );
 
   const servicesPendientesPago = useMemo(() => {
@@ -464,6 +525,61 @@ export default function FinanzasPage() {
       });
   }, [services, ordenesPago]);
 
+  const abrirModalNuevaOrdenPago = useCallback(() => {
+    setMostrarObsPago(false);
+    setFormPago({
+      ...EMPTY_ORDEN_PAGO,
+      modo: "GASTO",
+      consumo_id: null,
+      proveedor_modo: "SIN_PROVEEDOR",
+      proveedor_id: "",
+      services_seleccionados: {},
+    });
+    setModalPagoOpen(true);
+  }, []);
+
+  const abrirModalPagarService = useCallback(() => {
+    if (servicesPendientesPago.length === 0) return;
+    const primer = servicesPendientesPago[0];
+    const seleccionInicial = primer
+      ? { [Number(primer.id)]: Number(primer.saldo_pendiente) }
+      : {};
+    setMostrarObsPago(false);
+    setFormPago({
+      ...EMPTY_ORDEN_PAGO,
+      modo: "SERVICE",
+      consumo_id: null,
+      proveedor_modo: primer?.proveedor_id ? "CATALOGO" : "SIN_PROVEEDOR",
+      camion_id: primer?.camion_id ? String(primer.camion_id) : "",
+      cisterna_id: primer?.cisterna_id ? String(primer.cisterna_id) : "",
+      proveedor_id: primer?.proveedor_id ? String(primer.proveedor_id) : "",
+      services_seleccionados: seleccionInicial,
+      importe_total: primer
+        ? String(Number(primer.saldo_pendiente).toFixed(2))
+        : "",
+    });
+    setModalPagoOpen(true);
+  }, [servicesPendientesPago]);
+
+  useEffect(() => {
+    if (loading) return;
+    const accion = location.state?.abrirModal;
+    if (!accion) return;
+
+    if (accion === "NuevaOrdenPago") {
+      abrirModalNuevaOrdenPago();
+      window.history.replaceState({}, "");
+    } else if (accion === "PagarService") {
+      abrirModalPagarService();
+      window.history.replaceState({}, "");
+    }
+  }, [
+    loading,
+    location.state,
+    abrirModalNuevaOrdenPago,
+    abrirModalPagarService,
+  ]);
+
   const mapaServicesPendientes = useMemo(
     () => new Map(servicesPendientesPago.map((s) => [Number(s.id), s])),
     [servicesPendientesPago],
@@ -503,18 +619,6 @@ export default function FinanzasPage() {
     [etiquetaCamion],
   );
 
-  const viajesPendientesCobroTotal = useMemo(
-    () => viajes.filter((v) => !estaViajeSaldado(v)),
-    [viajes],
-  );
-
-  const clientesConViajesPendientes = useMemo(() => {
-    const idsConPendientes = new Set(
-      viajesPendientesCobroTotal.map((v) => Number(v.cliente_id)),
-    );
-    return clientes.filter((c) => idsConPendientes.has(Number(c.id)));
-  }, [clientes, viajesPendientesCobroTotal]);
-
   const datosResumen = useMemo(() => {
     const semana = rangoSemanaDeFecha(fechaRefSemana);
     const coincideFecha = (fechaRaw) => {
@@ -536,6 +640,7 @@ export default function FinanzasPage() {
         const camionLabel = v.camion_id ? etiquetaCamion(v) : "";
         return {
           id: `viaje-${v.id}`,
+          viajeOriginal: v,
           fecha: v.fecha_fin_viaje || v.fecha_inicio_viaje,
           detalle: `Viaje #${v.id} · ${
             v.cliente_nombre ||
@@ -634,21 +739,6 @@ export default function FinanzasPage() {
     etiquetaCamion,
   ]);
 
-  const viajesPendientesClienteCobro = useMemo(() => {
-    if (!formCobro.cliente_id) return [];
-    return viajes
-      .filter(
-        (v) =>
-          Number(v.cliente_id) === Number(formCobro.cliente_id) &&
-          !estaViajeSaldado(v),
-      )
-      .sort(
-        (a, b) =>
-          (parseFechaLocal(b.fecha_inicio_viaje)?.getTime() || 0) -
-          (parseFechaLocal(a.fecha_inicio_viaje)?.getTime() || 0),
-      );
-  }, [viajes, formCobro.cliente_id]);
-
   const cuentasClientes = useMemo(() => {
     const fechaCierre = hoyISO();
     return clientes
@@ -679,6 +769,7 @@ export default function FinanzasPage() {
         const cargasPend = consumos
           .filter((c) => {
             if (Number(c.compensado ?? 0) !== 0) return false;
+            if (estaConsumoPagado(c)) return false;
             return (
               Number(c.cliente_id) === Number(cli.id) ||
               (c.estacion_cliente_id != null &&
@@ -720,7 +811,41 @@ export default function FinanzasPage() {
       });
   }, [clientes, estaciones, proveedores, viajes, consumos]);
 
+  // --- Helpers múltiples métodos de pago (Saldar) ---
+  const abrirModalSaldarCuenta = (cuenta) => {
+    const sugerido = cuenta.saldoNeto > 0 ? cuenta.saldoNeto : "";
+    setConfirmSaldarCuenta(cuenta);
+    setFilasPagoSaldar([nuevaFilaPago("TRANSFERENCIA", sugerido)]);
+    setObsSaldar("");
+  };
+
+  const totalFilasSaldar = useMemo(
+    () =>
+      filasPagoSaldar.reduce(
+        (acc, f) => acc + (Number(f.importe) > 0 ? Number(f.importe) : 0),
+        0,
+      ),
+    [filasPagoSaldar],
+  );
+
   const ejecutarSaldarCuenta = async (cuenta) => {
+    const pagosValidos = filasPagoSaldar
+      .map((f) => ({
+        tipo_pago: TIPOS_PAGO.includes(f.tipo_pago)
+          ? f.tipo_pago
+          : "TRANSFERENCIA",
+        importe: Number(f.importe || 0),
+        numero_comprobante: f.numero_comprobante.trim() || null,
+        banco: f.banco.trim() || null,
+        fecha_vencimiento: f.fecha_vencimiento || null,
+      }))
+      .filter((p) => p.importe > 0);
+
+    if (pagosValidos.length === 0) {
+      setError("Ingresá al menos un método de pago con importe mayor a 0.");
+      return;
+    }
+
     const fechaCierre = hoyISO();
     const {
       cliente,
@@ -744,6 +869,7 @@ export default function FinanzasPage() {
           cliente_id: Number(cliente.id),
           fecha_cierre: fechaCierre,
           periodo_hasta: fechaCierre,
+          pagos: pagosValidos,
           viaje_ids: viajesPend.map((v) => Number(v.id)),
           prefactura_ids: prefacturaIds,
           consumo_ids: cargasPend.map((c) => Number(c.id)),
@@ -753,17 +879,104 @@ export default function FinanzasPage() {
           saldo_neto: saldoNeto,
           diferencia: saldoNeto,
           aplicar_iva: false,
-          observaciones: `Liquidación al ${formatearFecha(fechaCierre)} (${viajesPend.length} viajes · ${prefacturaIds.length} prefacturas · ${cargasPend.length} cargas)`,
+          observaciones:
+            obsSaldar.trim() ||
+            `Liquidación al ${formatearFecha(fechaCierre)} (${viajesPend.length} viajes · ${prefacturaIds.length} prefacturas · ${cargasPend.length} cargas)`,
         }),
       });
       setAvisoOk(
-        `Cuenta de ${cliente.nombre} saldada al ${formatearFecha(fechaCierre)}.`,
+        `Cuenta de ${cliente.nombre} saldada (${pagosValidos.length} pago(s)).`,
       );
       await cargarTodo();
     } catch (err) {
       setError(err.message || "No se pudo saldar la cuenta");
     } finally {
       setSaldandoClienteId(null);
+    }
+  };
+
+  // --- Helpers múltiples métodos de pago (Cobrar viaje individual) ---
+  const abrirModalCobrarViaje = (viaje) => {
+    const monto = montoDeViaje(viaje);
+    setViajeACobrar(viaje);
+    setFechaCobroViaje(hoyISO());
+    setFilasPagoViaje([nuevaFilaPago("TRANSFERENCIA", monto > 0 ? monto : "")]);
+    setObsCobroViaje("");
+  };
+
+  const totalFilasViaje = useMemo(
+    () =>
+      filasPagoViaje.reduce(
+        (acc, f) => acc + (Number(f.importe) > 0 ? Number(f.importe) : 0),
+        0,
+      ),
+    [filasPagoViaje],
+  );
+
+  const handleConfirmarCobroViaje = async (e) => {
+    e.preventDefault();
+    if (!viajeACobrar) return;
+
+    const pagosValidos = filasPagoViaje
+      .map((f) => ({
+        tipo_pago: TIPOS_PAGO.includes(f.tipo_pago)
+          ? f.tipo_pago
+          : "TRANSFERENCIA",
+        importe: Number(f.importe || 0),
+        numero_comprobante: f.numero_comprobante.trim() || null,
+        banco: f.banco.trim() || null,
+        fecha_vencimiento: f.fecha_vencimiento || null,
+      }))
+      .filter((p) => p.importe > 0);
+
+    if (pagosValidos.length === 0) {
+      setError("Ingresá al menos un método de pago con importe mayor a 0.");
+      return;
+    }
+
+    setGuardandoCobroViaje(true);
+    setError("");
+    setAvisoOk("");
+    try {
+      const pfIds = prefacturaIdsDeViaje(viajeACobrar);
+      const pfIdPrincipal = pfIds.length > 0 ? pfIds[0] : null;
+      const detalleViaje = `Viaje #${viajeACobrar.id} (${formatearFecha(viajeACobrar.fecha_inicio_viaje)} · ${etiquetaCamion(viajeACobrar)})`;
+
+      for (let i = 0; i < pagosValidos.length; i += 1) {
+        const pago = pagosValidos[i];
+        const detalleExtra = [
+          detalleViaje,
+          pago.banco ? `Banco: ${pago.banco}` : null,
+          obsCobroViaje.trim() || null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+
+        await apiRequest("/finanzas/cobros", {
+          method: "POST",
+          body: JSON.stringify({
+            cliente_id: Number(viajeACobrar.cliente_id),
+            prefactura_id: pfIdPrincipal,
+            viaje_id: i === 0 ? Number(viajeACobrar.id) : null,
+            fecha: fechaCobroViaje || hoyISO(),
+            tipo_pago: pago.tipo_pago,
+            numero_comprobante: pago.numero_comprobante,
+            fecha_vencimiento: pago.fecha_vencimiento,
+            importe: pago.importe,
+            observaciones: detalleExtra || null,
+          }),
+        });
+      }
+
+      setViajeACobrar(null);
+      setAvisoOk(
+        `Cobro del viaje #${viajeACobrar.id} registrado (${pagosValidos.length} pago(s)).`,
+      );
+      await cargarTodo();
+    } catch (err) {
+      setError(err.message || "No se pudo registrar el cobro del viaje");
+    } finally {
+      setGuardandoCobroViaje(false);
     }
   };
 
@@ -793,6 +1006,9 @@ export default function FinanzasPage() {
       return {
         ...prev,
         camion_id: refService.camion_id ? String(refService.camion_id) : "",
+        cisterna_id: refService.cisterna_id
+          ? String(refService.cisterna_id)
+          : "",
         proveedor_modo: refService.proveedor_id ? "CATALOGO" : "SIN_PROVEEDOR",
         proveedor_id: refService.proveedor_id
           ? String(refService.proveedor_id)
@@ -972,85 +1188,17 @@ export default function FinanzasPage() {
     }
   };
 
-  const handleSeleccionarClienteCobro = (nuevoClienteId) => {
-    setFormCobro((prev) => ({
-      ...prev,
-      cliente_id: nuevoClienteId,
-      viaje_id: "",
-      importe: "",
-    }));
-  };
-
-  const handleSeleccionarViajeCobro = (nuevoViajeId) => {
-    const viajeObj = viajesPendientesClienteCobro.find(
-      (v) => Number(v.id) === Number(nuevoViajeId),
-    );
-    setFormCobro((prev) => ({
-      ...prev,
-      viaje_id: nuevoViajeId,
-      importe: viajeObj ? String(montoDeViaje(viajeObj) || "") : "",
-    }));
-  };
-
-  const handleRegistrarCobro = async (e) => {
-    e.preventDefault();
-    if (!formCobro.cliente_id || !formCobro.viaje_id) {
-      setError("Seleccioná un cliente y un viaje pendiente para cobrar.");
-      return;
-    }
-
-    setGuardandoCobro(true);
-    setError("");
-    try {
-      const viajeObj = viajesPendientesClienteCobro.find(
-        (v) => Number(v.id) === Number(formCobro.viaje_id),
-      );
-      const detalleViaje = viajeObj
-        ? `Viaje #${viajeObj.id} (${formatearFecha(viajeObj.fecha_inicio_viaje)} · ${etiquetaCamion(viajeObj)})`
-        : null;
-      const detalleExtra = [
-        detalleViaje,
-        formCobro.banco ? `Banco: ${formCobro.banco}` : null,
-        formCobro.observaciones || null,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-
-      await apiRequest("/finanzas/cobros", {
-        method: "POST",
-        body: JSON.stringify({
-          cliente_id: Number(formCobro.cliente_id),
-          viaje_id: Number(formCobro.viaje_id),
-          fecha: formCobro.fecha,
-          tipo_pago: formCobro.tipo_pago,
-          numero_comprobante: formCobro.numero_comprobante || null,
-          fecha_vencimiento: formCobro.fecha_vencimiento || null,
-          importe: Number(formCobro.importe),
-          observaciones: detalleExtra || null,
-        }),
-      });
-      setModalCobroOpen(false);
-      setFormCobro(EMPTY_COBRO);
-      setAvisoOk("Cobro de viaje registrado y viaje marcado como saldado.");
-      await cargarTodo();
-    } catch (err) {
-      setError(err.message || "No se pudo registrar el cobro");
-    } finally {
-      setGuardandoCobro(false);
-    }
-  };
-
-  const esChequeOrdenPago = ["CHEQUE", "ECHEQ"].includes(
-    String(formPago.metodo_pago || "").toUpperCase(),
-  );
-  const esChequeCobro = ["CHEQUE", "ECHEQ"].includes(
-    String(formCobro.tipo_pago || "").toUpperCase(),
-  );
-  const hayViajesPendientesCobro = viajesPendientesCobroTotal.length > 0;
+  const esChequeOrdenPago = esTipoCheque(formPago.metodo_pago);
   const nombreProveedorBloqueado = formPago.proveedor_id
     ? mapaProveedores.get(Number(formPago.proveedor_id))?.nombre ||
       `Proveedor #${formPago.proveedor_id}`
     : "Sin proveedor";
+
+  const unidadBloqueadaService = formPago.cisterna_id
+    ? `Cisterna · ${mapaCisternas.get(Number(formPago.cisterna_id)) || `Cisterna #${formPago.cisterna_id}`}`
+    : formPago.camion_id
+      ? `Camión · ${mapaCamiones.get(Number(formPago.camion_id)) || `Camión #${formPago.camion_id}`}`
+      : "-";
 
   return (
     <div className="space-y-6">
@@ -1063,18 +1211,7 @@ export default function FinanzasPage() {
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
-              onClick={() => {
-                setMostrarObsPago(false);
-                setFormPago({
-                  ...EMPTY_ORDEN_PAGO,
-                  modo: "GASTO",
-                  consumo_id: null,
-                  proveedor_modo: "SIN_PROVEEDOR",
-                  proveedor_id: "",
-                  services_seleccionados: {},
-                });
-                setModalPagoOpen(true);
-              }}
+              onClick={abrirModalNuevaOrdenPago}
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-sm transition cursor-pointer"
             >
               <Plus className="w-4 h-4" />
@@ -1084,30 +1221,7 @@ export default function FinanzasPage() {
             <button
               type="button"
               disabled={servicesPendientesPago.length === 0}
-              onClick={() => {
-                const primer = servicesPendientesPago[0];
-                const seleccionInicial = primer
-                  ? { [Number(primer.id)]: Number(primer.saldo_pendiente) }
-                  : {};
-                setMostrarObsPago(false);
-                setFormPago({
-                  ...EMPTY_ORDEN_PAGO,
-                  modo: "SERVICE",
-                  consumo_id: null,
-                  proveedor_modo: primer?.proveedor_id
-                    ? "CATALOGO"
-                    : "SIN_PROVEEDOR",
-                  camion_id: primer?.camion_id ? String(primer.camion_id) : "",
-                  proveedor_id: primer?.proveedor_id
-                    ? String(primer.proveedor_id)
-                    : "",
-                  services_seleccionados: seleccionInicial,
-                  importe_total: primer
-                    ? String(Number(primer.saldo_pendiente).toFixed(2))
-                    : "",
-                });
-                setModalPagoOpen(true);
-              }}
+              onClick={abrirModalPagarService}
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold bg-white/95 hover:bg-white text-slate-900 disabled:opacity-45 disabled:cursor-not-allowed shadow-sm transition cursor-pointer"
             >
               <Wrench className="w-4 h-4 text-amber-700" />
@@ -1115,24 +1229,6 @@ export default function FinanzasPage() {
               {servicesPendientesPago.length > 0 && (
                 <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[11px] bg-amber-100 text-amber-900">
                   {servicesPendientesPago.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              disabled={!hayViajesPendientesCobro}
-              onClick={() => {
-                setFormCobro(EMPTY_COBRO);
-                setModalCobroOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 disabled:opacity-45 disabled:cursor-not-allowed shadow-sm transition cursor-pointer"
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              Cobrar viaje
-              {hayViajesPendientesCobro && (
-                <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[11px] bg-slate-950/15">
-                  {viajesPendientesCobroTotal.length}
                 </span>
               )}
             </button>
@@ -1326,9 +1422,16 @@ export default function FinanzasPage() {
                           <td className="py-2 px-3">
                             <span>{item.detalle}</span>
                             {!item.pagado && (
-                              <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-200/90 text-amber-950">
-                                Pendiente de cobro
-                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  abrirModalCobrarViaje(item.viajeOriginal)
+                                }
+                                className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-700/30 transition cursor-pointer align-middle"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                Cobrar viaje
+                              </button>
                             )}
                           </td>
                           <td
@@ -1485,7 +1588,7 @@ export default function FinanzasPage() {
                     <button
                       type="button"
                       disabled={saldandoClienteId === cliente.id}
-                      onClick={() => setConfirmSaldarCuenta(cuenta)}
+                      onClick={() => abrirModalSaldarCuenta(cuenta)}
                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-40 cursor-pointer"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
@@ -1520,7 +1623,7 @@ export default function FinanzasPage() {
                       <div className="flex items-center justify-between border-b border-sky-100 pb-1.5">
                         <span className="text-xs font-bold text-sky-900 flex items-center gap-1.5">
                           <Truck className="w-3.5 h-3.5 text-sky-700" />
-                          Viajes ({viajesPend.length})
+                          Viajes no saldados ({viajesPend.length})
                         </span>
                         <span className="text-xs font-extrabold text-sky-900">
                           {formatearMoneda(totalViajes)}
@@ -1554,7 +1657,7 @@ export default function FinanzasPage() {
                       <div className="flex items-center justify-between border-b border-amber-100 pb-1.5">
                         <span className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
                           <Fuel className="w-3.5 h-3.5 text-amber-700" />
-                          Combustibles ({cargasPend.length})
+                          Combustibles no saldados ({cargasPend.length})
                         </span>
                         <span className="text-xs font-extrabold text-amber-950">
                           {formatearMoneda(totalCargas)}
@@ -1694,13 +1797,22 @@ export default function FinanzasPage() {
         </div>
       )}
 
+      {/* Modal Saldar cuenta con múltiples métodos de pago */}
       {confirmSaldarCuenta && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white w-full max-w-md rounded-3xl border border-slate-200 shadow-2xl overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white w-full max-w-2xl rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
             <div className="px-5 py-4 bg-sky-50 border-b border-sky-100 flex items-center justify-between">
-              <h2 className="text-base font-bold text-sky-950">
-                Confirmar saldado de cuenta
-              </h2>
+              <div>
+                <h2 className="text-base font-bold text-sky-950">
+                  Saldar cuenta · {confirmSaldarCuenta.cliente.nombre}
+                </h2>
+                <p className="text-xs text-slate-600">
+                  Cierre: <strong>{formatearFecha(hoyISO())}</strong> ·{" "}
+                  {confirmSaldarCuenta.viajesPend.length} viajes ·{" "}
+                  {confirmSaldarCuenta.cargasPend.length} combustibles no
+                  saldados
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setConfirmSaldarCuenta(null)}
@@ -1709,24 +1821,12 @@ export default function FinanzasPage() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="p-5 space-y-3 text-sm">
-              <p className="text-slate-700">
-                Vas a registrar el cierre de{" "}
-                <strong className="text-slate-900">
-                  {confirmSaldarCuenta.cliente.nombre}
-                </strong>{" "}
-                al{" "}
-                <strong className="text-slate-900">
-                  {formatearFecha(hoyISO())}
-                </strong>{" "}
-                según sus prefacturas pendientes.
-              </p>
-
+            <div className="p-5 space-y-4 text-sm max-h-[80vh] overflow-y-auto">
               <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-1 text-xs">
                 <div className="flex justify-between">
                   <span className="text-slate-600">
-                    Total viajes ({confirmSaldarCuenta.prefacturaIds.length}{" "}
-                    prefacturas):
+                    Total viajes no saldados (
+                    {confirmSaldarCuenta.prefacturaIds.length} prefacturas):
                   </span>
                   <span className="font-mono font-bold text-emerald-800">
                     {formatearMoneda(confirmSaldarCuenta.totalViajes)}
@@ -1741,17 +1841,215 @@ export default function FinanzasPage() {
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span className="text-slate-600">Total combustibles:</span>
+                  <span className="text-slate-600">
+                    Total combustibles no saldados:
+                  </span>
                   <span className="font-mono font-bold text-rose-800">
                     {formatearMoneda(confirmSaldarCuenta.totalCargas)}
                   </span>
                 </div>
                 <div className="flex justify-between pt-1 border-t border-slate-200 font-bold">
-                  <span className="text-slate-800">Saldo:</span>
+                  <span className="text-slate-800">Saldo neto:</span>
                   <span className="font-mono text-slate-900">
                     {formatearSaldoConSigno(confirmSaldarCuenta.saldoNeto)}
                   </span>
                 </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-700">
+                    Métodos de pago / cheques
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rest = Math.max(
+                        0,
+                        Number(
+                          (
+                            confirmSaldarCuenta.saldoNeto - totalFilasSaldar
+                          ).toFixed(2),
+                        ),
+                      );
+                      setFilasPagoSaldar((prev) => [
+                        ...prev,
+                        nuevaFilaPago("CHEQUE", rest > 0 ? rest : ""),
+                      ]);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-xl text-xs font-bold bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Agregar método de pago
+                  </button>
+                </div>
+
+                {filasPagoSaldar.map((fila, idx) => (
+                  <div
+                    key={fila.id}
+                    className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-slate-500">
+                        Pago #{idx + 1}
+                      </span>
+                      {filasPagoSaldar.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFilasPagoSaldar((prev) =>
+                              prev.filter((x) => x.id !== fila.id),
+                            )
+                          }
+                          className="p-1 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Tipo de pago
+                        </label>
+                        <select
+                          value={fila.tipo_pago}
+                          onChange={(e) =>
+                            setFilasPagoSaldar((prev) =>
+                              prev.map((x) =>
+                                x.id === fila.id
+                                  ? { ...x, tipo_pago: e.target.value }
+                                  : x,
+                              ),
+                            )
+                          }
+                          className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
+                        >
+                          {TIPOS_PAGO.map((tp) => (
+                            <option key={tp} value={tp}>
+                              {tp}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Importe *
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={fila.importe}
+                          onChange={(e) =>
+                            setFilasPagoSaldar((prev) =>
+                              prev.map((x) =>
+                                x.id === fila.id
+                                  ? { ...x, importe: e.target.value }
+                                  : x,
+                              ),
+                            )
+                          }
+                          className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Nro. comprobante
+                        </label>
+                        <input
+                          type="text"
+                          value={fila.numero_comprobante}
+                          onChange={(e) =>
+                            setFilasPagoSaldar((prev) =>
+                              prev.map((x) =>
+                                x.id === fila.id
+                                  ? { ...x, numero_comprobante: e.target.value }
+                                  : x,
+                              ),
+                            )
+                          }
+                          className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    {esTipoCheque(fila.tipo_pago) && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                            Banco
+                          </label>
+                          <input
+                            type="text"
+                            value={fila.banco}
+                            onChange={(e) =>
+                              setFilasPagoSaldar((prev) =>
+                                prev.map((x) =>
+                                  x.id === fila.id
+                                    ? { ...x, banco: e.target.value }
+                                    : x,
+                                ),
+                              )
+                            }
+                            className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                            Fecha de vencimiento
+                          </label>
+                          <input
+                            type="date"
+                            value={fila.fecha_vencimiento}
+                            onChange={(e) =>
+                              setFilasPagoSaldar((prev) =>
+                                prev.map((x) =>
+                                  x.id === fila.id
+                                    ? {
+                                        ...x,
+                                        fecha_vencimiento: e.target.value,
+                                      }
+                                    : x,
+                                ),
+                              )
+                            }
+                            className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-emerald-50/70 border border-emerald-200 text-xs">
+                  <span className="font-semibold text-emerald-950">
+                    Total ingresado:{" "}
+                    <strong>{formatearMoneda(totalFilasSaldar)}</strong>
+                  </span>
+                  <span className="text-emerald-800">
+                    Diferencia vs saldo:{" "}
+                    <strong>
+                      {formatearSaldoConSigno(
+                        totalFilasSaldar - confirmSaldarCuenta.saldoNeto,
+                      )}
+                    </strong>
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Observaciones
+                </label>
+                <input
+                  type="text"
+                  value={obsSaldar}
+                  onChange={(e) => setObsSaldar(e.target.value)}
+                  placeholder="Opcional"
+                  className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-xs"
+                />
               </div>
 
               <div className="pt-2 flex justify-end gap-2">
@@ -1775,6 +2073,264 @@ export default function FinanzasPage() {
         </div>
       )}
 
+      {/* Modal Cobrar viaje individual con múltiples métodos de pago */}
+      {viajeACobrar && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white w-full max-w-2xl rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
+            <div className="px-5 py-4 bg-emerald-50 border-b border-emerald-100 flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-emerald-950">
+                  Cobrar viaje #{viajeACobrar.id}
+                </h2>
+                <p className="text-xs text-emerald-900/80">
+                  {viajeACobrar.cliente_nombre ||
+                    mapaClientes.get(Number(viajeACobrar.cliente_id))?.nombre ||
+                    `Cliente #${viajeACobrar.cliente_id}`}{" "}
+                  · Monto viaje:{" "}
+                  <strong>{formatearMoneda(montoDeViaje(viajeACobrar))}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViajeACobrar(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleConfirmarCobroViaje}
+              className="p-5 space-y-4 text-sm max-h-[80vh] overflow-y-auto"
+            >
+              <div className="max-w-xs">
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Fecha de cobro *
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={fechaCobroViaje}
+                  onChange={(e) => setFechaCobroViaje(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-2xl border border-slate-200"
+                />
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-700">
+                    Métodos de pago / cheques
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const montoViaje = montoDeViaje(viajeACobrar);
+                      const rest = Math.max(
+                        0,
+                        Number((montoViaje - totalFilasViaje).toFixed(2)),
+                      );
+                      setFilasPagoViaje((prev) => [
+                        ...prev,
+                        nuevaFilaPago("CHEQUE", rest > 0 ? rest : ""),
+                      ]);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-xl text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Agregar método de pago
+                  </button>
+                </div>
+
+                {filasPagoViaje.map((fila, idx) => (
+                  <div
+                    key={fila.id}
+                    className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-slate-500">
+                        Pago #{idx + 1}
+                      </span>
+                      {filasPagoViaje.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFilasPagoViaje((prev) =>
+                              prev.filter((x) => x.id !== fila.id),
+                            )
+                          }
+                          className="p-1 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Tipo de pago
+                        </label>
+                        <select
+                          value={fila.tipo_pago}
+                          onChange={(e) =>
+                            setFilasPagoViaje((prev) =>
+                              prev.map((x) =>
+                                x.id === fila.id
+                                  ? { ...x, tipo_pago: e.target.value }
+                                  : x,
+                              ),
+                            )
+                          }
+                          className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
+                        >
+                          {TIPOS_PAGO.map((tp) => (
+                            <option key={tp} value={tp}>
+                              {tp}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Importe *
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={fila.importe}
+                          onChange={(e) =>
+                            setFilasPagoViaje((prev) =>
+                              prev.map((x) =>
+                                x.id === fila.id
+                                  ? { ...x, importe: e.target.value }
+                                  : x,
+                              ),
+                            )
+                          }
+                          className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Nro. comprobante
+                        </label>
+                        <input
+                          type="text"
+                          value={fila.numero_comprobante}
+                          onChange={(e) =>
+                            setFilasPagoViaje((prev) =>
+                              prev.map((x) =>
+                                x.id === fila.id
+                                  ? { ...x, numero_comprobante: e.target.value }
+                                  : x,
+                              ),
+                            )
+                          }
+                          className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    {esTipoCheque(fila.tipo_pago) && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                            Banco
+                          </label>
+                          <input
+                            type="text"
+                            value={fila.banco}
+                            onChange={(e) =>
+                              setFilasPagoViaje((prev) =>
+                                prev.map((x) =>
+                                  x.id === fila.id
+                                    ? { ...x, banco: e.target.value }
+                                    : x,
+                                ),
+                              )
+                            }
+                            className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                            Fecha de vencimiento
+                          </label>
+                          <input
+                            type="date"
+                            value={fila.fecha_vencimiento}
+                            onChange={(e) =>
+                              setFilasPagoViaje((prev) =>
+                                prev.map((x) =>
+                                  x.id === fila.id
+                                    ? {
+                                        ...x,
+                                        fecha_vencimiento: e.target.value,
+                                      }
+                                    : x,
+                                ),
+                              )
+                            }
+                            className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-emerald-50/70 border border-emerald-200 text-xs">
+                  <span className="font-semibold text-emerald-950">
+                    Total ingresado:{" "}
+                    <strong>{formatearMoneda(totalFilasViaje)}</strong>
+                  </span>
+                  <span className="text-emerald-800">
+                    Diferencia vs viaje:{" "}
+                    <strong>
+                      {formatearSaldoConSigno(
+                        totalFilasViaje - montoDeViaje(viajeACobrar),
+                      )}
+                    </strong>
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Observaciones
+                </label>
+                <input
+                  type="text"
+                  value={obsCobroViaje}
+                  onChange={(e) => setObsCobroViaje(e.target.value)}
+                  placeholder="Opcional"
+                  className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 text-xs"
+                />
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setViajeACobrar(null)}
+                  className="px-4 py-2 rounded-2xl text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={guardandoCobroViaje}
+                  className="px-4 py-2 rounded-2xl font-semibold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40 cursor-pointer"
+                >
+                  {guardandoCobroViaje ? "Guardando..." : "Guardar cobro"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Orden de pago / Pagar service o reparación */}
       {modalPagoOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
@@ -1811,17 +2367,12 @@ export default function FinanzasPage() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-semibold text-slate-600 mb-1">
-                        Camión
+                        Unidad (Camión / Cisterna)
                       </label>
                       <input
                         type="text"
                         disabled
-                        value={
-                          formPago.camion_id
-                            ? mapaCamiones.get(Number(formPago.camion_id)) ||
-                              `Camión #${formPago.camion_id}`
-                            : "-"
-                        }
+                        value={unidadBloqueadaService}
                         className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 bg-slate-100 text-slate-700 font-semibold"
                       />
                     </div>
@@ -1871,7 +2422,7 @@ export default function FinanzasPage() {
                                   {srv.detalle || "Sin detalle"}
                                 </span>
                                 <span className="text-slate-600 shrink-0">
-                                  · {etiquetaCamion(srv)} ·{" "}
+                                  · {describirUnidadService(srv)} ·{" "}
                                   {formatearFecha(srv.fecha)}
                                 </span>
                               </span>
@@ -1968,10 +2519,11 @@ export default function FinanzasPage() {
                     }
                     className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 bg-white"
                   >
-                    <option value="TRANSFERENCIA">TRANSFERENCIA</option>
-                    <option value="ECHEQ">ECHEQ</option>
-                    <option value="CHEQUE">CHEQUE</option>
-                    <option value="EFECTIVO">EFECTIVO</option>
+                    {TIPOS_PAGO.map((tp) => (
+                      <option key={tp} value={tp}>
+                        {tp}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -2174,194 +2726,6 @@ export default function FinanzasPage() {
                   className="px-4 py-2 rounded-2xl font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
                 >
                   {guardandoPago ? "Guardando..." : "Registrar pago"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {modalCobroOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
-            <div className="px-5 py-4 bg-emerald-50 border-b border-emerald-100 flex items-center justify-between">
-              <h2 className="text-base font-bold text-emerald-950">
-                Cobrar viaje
-              </h2>
-              <button
-                type="button"
-                onClick={() => setModalCobroOpen(false)}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form
-              onSubmit={handleRegistrarCobro}
-              className="p-5 space-y-3.5 text-sm"
-            >
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Cliente *
-                </label>
-                <select
-                  required
-                  value={formCobro.cliente_id}
-                  onChange={(e) =>
-                    handleSeleccionarClienteCobro(e.target.value)
-                  }
-                  className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 bg-white"
-                >
-                  <option value="">Seleccionar cliente...</option>
-                  {clientesConViajesPendientes.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.nombre}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Viaje *
-                </label>
-                <select
-                  required
-                  disabled={!formCobro.cliente_id}
-                  value={formCobro.viaje_id}
-                  onChange={(e) => handleSeleccionarViajeCobro(e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 bg-white disabled:bg-slate-50"
-                >
-                  <option value="">
-                    {formCobro.cliente_id
-                      ? "Seleccionar viaje pendiente..."
-                      : "Primero elegí un cliente..."}
-                  </option>
-                  {viajesPendientesClienteCobro.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      #{v.id} · {formatearFecha(v.fecha_inicio_viaje)} ·{" "}
-                      {etiquetaCamion(v)} · {formatearMoneda(montoDeViaje(v))}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Fecha *
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={formCobro.fecha}
-                    onChange={(e) =>
-                      setFormCobro({ ...formCobro, fecha: e.target.value })
-                    }
-                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Medio de cobro *
-                  </label>
-                  <select
-                    value={formCobro.tipo_pago}
-                    onChange={(e) =>
-                      setFormCobro({ ...formCobro, tipo_pago: e.target.value })
-                    }
-                    className="w-full px-3.5 py-2 rounded-2xl border border-slate-200 bg-white"
-                  >
-                    <option value="TRANSFERENCIA">TRANSFERENCIA</option>
-                    <option value="EFECTIVO">EFECTIVO</option>
-                    <option value="CHEQUE">CHEQUE</option>
-                    <option value="ECHEQ">ECHEQ</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Importe *
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  required
-                  value={formCobro.importe}
-                  onChange={(e) =>
-                    setFormCobro({ ...formCobro, importe: e.target.value })
-                  }
-                  className="w-full px-3.5 py-2 rounded-2xl border border-slate-200"
-                />
-              </div>
-
-              {esChequeCobro && (
-                <div className="space-y-3 p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Número de cheque / ECHEQ
-                      </label>
-                      <input
-                        type="text"
-                        value={formCobro.numero_comprobante}
-                        onChange={(e) =>
-                          setFormCobro({
-                            ...formCobro,
-                            numero_comprobante: e.target.value,
-                          })
-                        }
-                        className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Banco
-                      </label>
-                      <input
-                        type="text"
-                        value={formCobro.banco}
-                        onChange={(e) =>
-                          setFormCobro({ ...formCobro, banco: e.target.value })
-                        }
-                        className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Fecha de vencimiento
-                    </label>
-                    <input
-                      type="date"
-                      value={formCobro.fecha_vencimiento}
-                      onChange={(e) =>
-                        setFormCobro({
-                          ...formCobro,
-                          fecha_vencimiento: e.target.value,
-                        })
-                      }
-                      className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div className="pt-2 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setModalCobroOpen(false)}
-                  className="px-4 py-2 rounded-2xl text-slate-600 hover:bg-slate-100 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={guardandoCobro || !formCobro.viaje_id}
-                  className="px-4 py-2 rounded-2xl font-semibold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40 cursor-pointer"
-                >
-                  {guardandoCobro ? "Guardando..." : "Guardar cobro"}
                 </button>
               </div>
             </form>
